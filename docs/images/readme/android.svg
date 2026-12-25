@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Android 8+" width="99" height="34" viewBox="0 0 99 34">
+  <title>Android 8+</title>
+
+  <rect x=".5" y=".5" width="98" height="33" rx="9.5" fill="#102b36" stroke="#28505c"/>
+  <g transform="translate(9 9) scale(.66667)" color="#94f2d2" stroke="#94f2d2" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="m5 4 3 5m11-5-3 5" stroke-width="1.6"/><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M.4 18.5a11.6 11.6 0 0 1 23.2 0ZM6.5 12.4a1.15 1.15 0 1 0 .01 0Zm11 0a1.15 1.15 0 1 0 .01 0Z"/>
+  </g>
+  <text x="30" y="21.4" font-family="Arial,Helvetica,sans-serif" font-size="12.5" font-weight="700" fill="#94f2d2" textLength="60" lengthAdjust="spacingAndGlyphs">Android 8+</text>
+</svg>
