@@ -1,0 +1,6 @@
+Lapp/boxvi/android/MainActivity;
+HSPLapp/boxvi/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lapp/boxvi/android/LibraryModel;
+HSPLapp/boxvi/android/LibraryModel;-><init>()V
+Lapp/boxvi/android/Prefs;
+Lapp/boxvi/android/MainActivityKt;

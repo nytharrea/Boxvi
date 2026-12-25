@@ -1,0 +1,77 @@
+name: Publish Boxvi
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish a signed release (leave off for a build check)'
+        type: boolean
+        default: false
+      stable:
+        description: 'Move from 0.x to the first stable release'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: boxvi-plan
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: Plan Android version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test and calculate version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE: ${{ inputs.stable }}
+        run: |
+          set -euo pipefail
+          rustc --test scripts/version.rs -o /tmp/test-version
+          /tmp/test-version
+          rustc scripts/version.rs -o /tmp/version
+          last=$(git tag --merged HEAD --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n '1p' || true)
+          range=HEAD
+          if [[ -n "$last" ]]; then
+            if ! gh release view "$last" --json isDraft -q '.isDraft' | grep -qx false; then
+              echo "Finish the pending release $last using Release Boxvi." >&2
+              exit 1
+            fi
+            range="$last..HEAD"
+          fi
+          tag=$(git log "$range" --format='%B%x00' -- common core mobile tv | /tmp/version "$last" "$STABLE")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "### ${tag:-No user-facing changes}" >> "$GITHUB_STEP_SUMMARY"
+  dispatch:
+    name: Start Android build
+    needs: plan
+    if: needs.plan.outputs.tag != '' || !inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Start checked revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          ref=main
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh api --method POST "repos/$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+            ref=$TAG
+          fi
+          gh workflow run release.yml -R "$repo" --ref "$ref"
+          echo "[Open Android builds]($GITHUB_SERVER_URL/$repo/actions/workflows/release.yml)" >> "$GITHUB_STEP_SUMMARY"

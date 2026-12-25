@@ -1,0 +1,199 @@
+name: Release Boxvi
+run-name: Android • ${{ github.ref_name }}
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: boxvi-release
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Build Mobile & TV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check source and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          tag=v0.1.0
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag=$GITHUB_REF_NAME
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if gh release view "$tag" --json isDraft -q .isDraft | grep -qx false; then exit 1; fi
+            previous=$(git tag --merged HEAD --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv "$tag" | sed -n '1p' || true)
+            range=HEAD
+            if [[ -n "$previous" ]]; then range="$previous..HEAD"; fi
+            rustc scripts/version.rs -o /tmp/version
+            stable=false
+            if [[ "$tag" == v1.0.0 && "$previous" == v0.* ]]; then stable=true; fi
+            test "$tag" = "$(git log "$range" --format='%B%x00' -- common core mobile tv | /tmp/version "$previous" "$stable")"
+          else
+            test "$GITHUB_REF" = refs/heads/main
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Prepare Android tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Test Rust, generate UniFFI and verify both APKs
+        env:
+          EXPECTED: ${{ vars.BOXVI_CERT_SHA256 }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then python3 scripts/release-guard.py "$EXPECTED"; else python3 scripts/release-guard.py; fi
+          bash scripts/build.sh "$VERSION"
+          echo "### ✅ Mobile & TV · 16 KB checks passed" >> "$GITHUB_STEP_SUMMARY"
+          cat unsigned/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned
+          path: unsigned/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+  sign:
+    name: Approve & sign both APKs
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned
+          path: unsigned
+      - name: Check input
+        env:
+          EXPECTED: ${{ vars.BOXVI_CERT_SHA256 }}
+        run: |
+          expected=$(printf '%s' "$EXPECTED" | tr -d ': ')
+          [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          mkdir signed
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - name: Sign offline
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=STORE,STORE_PASS,ALIAS,KEY_PASS,ANDROID_HOME unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups bash -se <<'SIGN'
+          set -euo pipefail
+          umask 077
+          k=$(mktemp /dev/shm/boxvi.XXXXXXXX)
+          trap 'rm -f "$k"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$k"
+          unset STORE
+          for app in mobile tv; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$k" --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --v4-signing-enabled false --out "signed/$app.apk" "unsigned/$app.apk" >/dev/null 2>&1
+          done
+          SIGN
+      - name: Confirm signing identity
+        env:
+          EXPECTED: ${{ vars.BOXVI_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED" | tr -d ': ' | tr A-F a-f)
+          for apk in signed/mobile.apk signed/tv.apk; do
+            actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/{print $NF}')
+            test "$actual" = "$expected"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed
+          path: signed/*.apk
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+  publish:
+    name: Verify, attest & publish
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: signed
+          path: signed
+      - name: Verify both certificates and package alignment
+        env:
+          EXPECTED: ${{ vars.BOXVI_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s' "$EXPECTED" | tr -d ': ' | tr A-F a-f)
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          for app in mobile tv; do
+            apk="signed/$app.apk"
+            actual=$("$tools/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/{print $NF}')
+            test "$actual" = "$expected"
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            label=Mobile
+            if [[ "$app" == tv ]]; then label=TV; fi
+            mv "$apk" "Boxvi-$GITHUB_REF_NAME-$label.apk"
+          done
+      - name: Retrieve release inventory
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned
+          path: inventory
+      - name: Prepare checksums and inventory
+        run: |
+          set -euo pipefail
+          (cd inventory && sha256sum -c SHA256SUMS)
+          jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' inventory/SBOM.json > /dev/null
+          cp inventory/SBOM.json "Boxvi-$GITHUB_REF_NAME-SBOM.json"
+          sha256sum Boxvi-*.apk Boxvi-*-SBOM.json > SHA256SUMS
+      - name: Attest signed Mobile and TV releases
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          create-storage-record: false
+          subject-path: |
+            Boxvi-${{ github.ref_name }}-Mobile.apk
+            Boxvi-${{ github.ref_name }}-TV.apk
+            Boxvi-${{ github.ref_name }}-SBOM.json
+            SHA256SUMS
+      - name: Attest dependency inventory for both APKs
+        id: inventory
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          create-storage-record: false
+          subject-path: |
+            Boxvi-${{ github.ref_name }}-Mobile.apk
+            Boxvi-${{ github.ref_name }}-TV.apk
+          sbom-path: Boxvi-${{ github.ref_name }}-SBOM.json
+      - name: Publish verified downloads
+        env:
+          SBOM_URL: ${{ steps.inventory.outputs.attestation-url }}
+          ATTEST_URL: ${{ steps.provenance.outputs.attestation-url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          tag=$GITHUB_REF_NAME
+          gh api "repos/$GITHUB_REPOSITORY/contents/RELEASE.md?ref=$GITHUB_SHA" --jq .content | base64 -d > notes.md
+          test -s notes.md
+          test -n "$ATTEST_URL"
+          test -n "$SBOM_URL"
+          printf '\n\n## ✅ Attested\n\n- [Build provenance](%s)\n- [Software inventory](%s)\n' "$ATTEST_URL" "$SBOM_URL" >> notes.md
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft -q .isDraft | grep -qx true; then
+            gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber Boxvi-*.apk Boxvi-*-SBOM.json SHA256SUMS
+          else
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "Boxvi $tag" Boxvi-*.apk Boxvi-*-SBOM.json SHA256SUMS
+          fi
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --notes-file notes.md --draft=false

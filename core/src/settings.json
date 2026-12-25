@@ -1,0 +1,585 @@
+[
+  {
+    "key": "email_notifications",
+    "label": "Email notifications",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_notifications",
+    "label": "Browser notifications",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "mobile_notifications",
+    "label": "Mobile notifications",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "rss_notifications",
+    "label": "RSS notifications",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "download_speed_in_tab",
+    "label": "Show speed in browser tab",
+    "kind": "boolean",
+    "group": "Dashboard",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "show_tracker_in_torrent",
+    "label": "Show tracker details",
+    "kind": "boolean",
+    "group": "Dashboard",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_quality",
+    "label": "Video quality",
+    "kind": "array",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "0": "Unknown Quality",
+      "1": "Cam Quality",
+      "2": "DVD-R Quality",
+      "3": "HDTV Quality",
+      "4": "HDRip Quality",
+      "5": "WEB-DL Quality",
+      "6": "WEBRip Quality",
+      "7": "Blu-Ray/BD/BDRip Quality",
+      "8": "HDR Quality",
+      "9": "HDR10 Quality",
+      "10": "HDR10+ Quality",
+      "11": "Dolby Vision Quality"
+    }
+  },
+  {
+    "key": "stremio_resolution",
+    "label": "Resolution",
+    "kind": "array",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "0": "Unknown Resolution",
+      "1": "SD Resolution",
+      "2": "HD Resolution",
+      "3": "UHD Resolution"
+    }
+  },
+  {
+    "key": "stremio_language",
+    "label": "Languages",
+    "kind": "array",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "0": "Unknown",
+      "1": "English",
+      "2": "Spanish",
+      "3": "French",
+      "4": "German",
+      "5": "Italian",
+      "6": "Portuguese",
+      "7": "Russian",
+      "8": "Japanese",
+      "9": "Korean",
+      "10": "Chinese",
+      "11": "Arabic",
+      "12": "Hindi",
+      "13": "Bengali",
+      "14": "Ukrainian",
+      "15": "Nordic",
+      "16": "Czech",
+      "17": "Polish",
+      "18": "Tamil",
+      "19": "Telugu",
+      "20": "Kannada",
+      "21": "Dutch"
+    }
+  },
+  {
+    "key": "stremio_cache",
+    "label": "Availability",
+    "kind": "array",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "1": "Cached and Download",
+      "2": "Cached Only",
+      "3": "Download Only"
+    }
+  },
+  {
+    "key": "stremio_size_lower",
+    "label": "Minimum size",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "google_drive_folder_id",
+    "label": "Google Drive folder ID",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "onedrive_save_path",
+    "label": "OneDrive folder",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "discord_id",
+    "label": "Discord ID",
+    "kind": "string",
+    "group": "Notifications",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "discord_notifications",
+    "label": "Discord alerts",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_allow_adult",
+    "label": "Include mature content",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_seed_torrents",
+    "label": "Seeding",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "1": "Auto",
+      "2": "Always",
+      "3": "Never"
+    }
+  },
+  {
+    "key": "seed_torrents",
+    "label": "Torrent seeding",
+    "kind": "integer",
+    "group": "Downloads",
+    "secret": false,
+    "choices": {
+      "1": "Auto",
+      "2": "Always",
+      "3": "Never"
+    }
+  },
+  {
+    "key": "allow_zipped",
+    "label": "Allow ZIP files",
+    "kind": "boolean",
+    "group": "Downloads",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_allow_zipped",
+    "label": "Include ZIP files",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "onefichier_folder_id",
+    "label": "1fichier folder ID",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "gofile_folder_id",
+    "label": "GoFile folder ID",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "webhook_notifications",
+    "label": "Webhook alerts",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "webhook_url",
+    "label": "Webhook address",
+    "kind": "string",
+    "group": "Notifications",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "telegram_notifications",
+    "label": "Telegram alerts",
+    "kind": "boolean",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "telegram_id",
+    "label": "Telegram chat ID",
+    "kind": "string",
+    "group": "Notifications",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "mega_email",
+    "label": "MEGA email",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "mega_password",
+    "label": "MEGA password",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "stremio_sort",
+    "label": "Sort results by",
+    "kind": "string",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "seeders": "Seeders",
+      "size": "Size",
+      "resolution": "Resolution"
+    }
+  },
+  {
+    "key": "cdn_selection",
+    "label": "Download server",
+    "kind": "string",
+    "group": "Downloads",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_use_custom_search_engines",
+    "label": "Include custom providers",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_result_sort",
+    "label": "Source order",
+    "kind": "string",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {
+      "torrents": "Torrents",
+      "usenet": "Usenet"
+    }
+  },
+  {
+    "key": "webdav_use_local_files",
+    "label": "Show local files",
+    "kind": "boolean",
+    "group": "WebDAV",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_legacy_your_media",
+    "label": "Use classic library",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_only_your_media_streams",
+    "label": "Only show my library",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_disable_your_media_streams",
+    "label": "Hide my library",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "webdav_use_folder_view",
+    "label": "Use folders",
+    "kind": "boolean",
+    "group": "WebDAV",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "webdav_flatten",
+    "label": "Show a single file list",
+    "kind": "boolean",
+    "group": "WebDAV",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_limit_per_resolution_torrent",
+    "label": "Torrents per resolution",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_limit_per_resolution_usenet",
+    "label": "Usenet results per resolution",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_size_upper",
+    "label": "Maximum size",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_torrent_seeders_cutoff",
+    "label": "Minimum seeders",
+    "kind": "integer",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "pixeldrain_api_key",
+    "label": "Pixeldrain key",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "onefichier_api_key",
+    "label": "1fichier key",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "gofile_api_key",
+    "label": "GoFile key",
+    "kind": "string",
+    "group": "Cloud services",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "patreon_id",
+    "label": "Patreon ID",
+    "kind": "string",
+    "group": "Dashboard",
+    "secret": true,
+    "choices": {}
+  },
+  {
+    "key": "stremio_wait_for_download_usenet",
+    "label": "Wait for Usenet downloads",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_wait_for_download_torrent",
+    "label": "Wait for torrent downloads",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_disable_filtered_note",
+    "label": "Hide filter notes",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "stremio_emoji_in_description",
+    "label": "Show symbols in results",
+    "kind": "boolean",
+    "group": "Stremio",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "dashboard_filter",
+    "label": "Dashboard filters",
+    "kind": "object",
+    "group": "Dashboard",
+    "secret": false,
+    "choices": {
+      "active": "Active",
+      "cached": "Cached",
+      "queued": "Queued",
+      "private": "Private",
+      "borrowed": "Borrowed",
+      "inactive": "Inactive",
+      "torrents": "Torrents",
+      "uncached": "Uncached",
+      "uploading": "Uploading",
+      "processing": "Processing",
+      "downloading": "Downloading",
+      "web_downloads": "Web downloads",
+      "download_ready": "Download ready",
+      "usenet_downloads": "Usenet downloads"
+    }
+  },
+  {
+    "key": "web_player_always_transcode",
+    "label": "Always convert video",
+    "kind": "boolean",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_player_always_skip_intro",
+    "label": "Skip intros",
+    "kind": "boolean",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_player_audio_preferred_language",
+    "label": "Audio language code",
+    "kind": "string",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_player_subtitle_preferred_language",
+    "label": "Subtitle language code",
+    "kind": "string",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_player_disable_prestream_selector",
+    "label": "Skip stream selection",
+    "kind": "boolean",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "dashboard_sort",
+    "label": "Sort dashboard by",
+    "kind": "string",
+    "group": "Dashboard",
+    "secret": false,
+    "choices": {
+      "default": "Default",
+      "name": "Name",
+      "size": "Size",
+      "added_date": "Added date",
+      "cached_date": "Cached date",
+      "last_updated": "Last updated",
+      "progress": "Progress",
+      "ratio": "Ratio",
+      "download_speed": "Download speed",
+      "upload_speed": "Upload speed",
+      "eta": "Eta"
+    }
+  },
+  {
+    "key": "web_player_disable_next_up_dialogue",
+    "label": "Hide next episode prompt",
+    "kind": "boolean",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "web_player_enable_scrobbling",
+    "label": "Share watch history",
+    "kind": "boolean",
+    "group": "Web player",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "append_filename_to_links",
+    "label": "Add file names to links",
+    "kind": "boolean",
+    "group": "Downloads",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "subscribed_email_segments",
+    "label": "Email topics",
+    "kind": "array",
+    "group": "Notifications",
+    "secret": false,
+    "choices": {}
+  },
+  {
+    "key": "disable_ai",
+    "label": "Hide assistant",
+    "kind": "boolean",
+    "group": "Dashboard",
+    "secret": false,
+    "choices": {}
+  }
+]

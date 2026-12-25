@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Boxvi</string>
+    <color name="night">#030E31</color>
+    <style name="BoxviTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B1019</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#62E8D1</item>
+    </style>
+</resources>
