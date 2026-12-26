@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Views 0" width="100" height="34" viewBox="0 0 100 34">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Views 0" width="101" height="34" viewBox="0 0 101 34">
 <title>Views · 0</title>
 <defs><linearGradient id="mint" x2="1" y2=".25"><stop stop-color="#7bf6cf"/><stop offset="1" stop-color="#60dbf2"/></linearGradient></defs>
-<rect x=".5" y=".5" width="99" height="33" rx="9.5" fill="#102b36" stroke="#28505c"/>
-<g transform="translate(9 9) scale(.66667)" stroke="#94f2d2" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="M1.5 12Q12 -4 22.5 12Q12 28 1.5 12Z"/><circle cx="12" cy="12" r="3.2"/></g>
+<rect x=".5" y=".5" width="100" height="33" rx="9.5" fill="#102b36" stroke="#28505c"/>
+<g transform="translate(9 9) scale(.66667)" stroke="#94f2d2" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="M1.5 12Q12 -4 22.5 12Q12 28 1.5 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></g>
 <path d="M73 10v14" stroke="#94f2d2" stroke-opacity=".28"/>
 <g font-family="Arial,Helvetica,sans-serif" font-size="12.5" font-weight="700" fill="#94f2d2">
 <text x="30" y="21.4" textLength="35" lengthAdjust="spacingAndGlyphs">Views</text>
-<text x="86.5" y="21.4" text-anchor="middle" textLength="7" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="87" y="21.4" text-anchor="middle" textLength="8" lengthAdjust="spacingAndGlyphs">0</text>
 </g></svg>

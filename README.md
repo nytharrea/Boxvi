@@ -2,14 +2,13 @@
   <img src="docs/images/readme/cover.png" alt="Boxvi · TorBox for Android" width="100%">
 </p>
 
+<!-- badges -->
 <p align="center">
-  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="docs/images/readme/download.svg" width="101" alt="Download Boxvi"></a>
-  <a href="#install"><img src="docs/images/readme/android.svg" width="99" alt="Android 8.0 or later"></a>
+  <a href="https://github.com/nytharrea/Boxvi/releases/download/v0.1.1/Boxvi-v0.1.1-Mobile.apk"><img src="docs/images/readme/mobile.svg" height="34" title="APK  ↓  14.1 MB" alt="Download Android APK"></a> <a href="https://github.com/nytharrea/Boxvi/releases/download/v0.1.1/Boxvi-v0.1.1-TV.apk"><img src="docs/images/readme/tv.svg" height="34" title="APK  ↓  14.1 MB" alt="Download TV APK"></a><br>
+  <a href="https://github.com/nytharrea/Boxvi/releases/latest"><img src="docs/images/readme/latest.svg" height="34" title="latest" alt="v0.1.1"></a> <a href="https://github.com/nytharrea/Boxvi/attestations"><img src="docs/images/readme/provenance.svg" height="34" title="provenance" alt="Attested"></a><br>
+  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="docs/images/readme/downloads.svg" height="34" title="downloads" alt="Release asset downloads"></a> <img src="docs/images/readme/views.svg" height="34" title="Repository views over 14 days" alt="Repository views over 14 days">
 </p>
-<p align="center">
-  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="docs/images/readme/downloads.svg" height="34" alt="Total release asset downloads"></a>
-  <img src="docs/images/readme/views.svg" height="34" alt="Repository views over 14 days" title="Repository views over 14 days">
-</p>
+<!-- end badges -->
 
 <p align="center"><strong>From a magnet link to movie night.</strong><br>Browse, play and save your TorBox files on your phone, tablet or TV.</p>
 
@@ -56,17 +55,19 @@
 2. Install the APK on a device running Android 8 or newer.
 3. Copy your API key from [TorBox settings](https://torbox.app/settings) and select **Connect to TorBox**. Leave **Remember me** off on shared devices.
 
+[Check the APKs](BUILD.md) · [GitHub attestations](https://github.com/nytharrea/Boxvi/attestations) · [SHA-256 checksums](https://github.com/nytharrea/Boxvi/releases/latest/download/SHA256SUMS)
+
 You’ll need your own TorBox account. Boxvi comes without media. Only add files you have permission to access.
 
 ## <img src="docs/images/readme/explore.png" width="26" alt="" align="middle"> A tour of Boxvi
 
-**Add a transfer.** In Library, select **+**, choose **Torrent**, **Web** or **Usenet**, paste a magnet link, a web address or an NZB link and select **Add transfer**. Follow it in **Activity**.
+<img src="docs/images/readme/add-icon.svg" width="23" align="middle" alt=""> **Add a transfer.** In Library, select **+**, choose **Torrent**, **Web** or **Usenet**, paste a magnet link, a web address or an NZB link and select **Add transfer**. Follow it in **Activity**.
 
-**Choose what to watch.** Open a ready item and select **Play** next to the video. **Continue watching** remembers your place during this session. Use **+ Basket** to set a file aside.
+<img src="docs/images/readme/play-icon.svg" width="23" align="middle" alt=""> **Choose what to watch.** Open a ready item and select **Play** next to the video. **Continue watching** remembers your place during this session. Use **+ Basket** to set a file aside.
 
-**Take a file with you.** Select **Save** and choose a location. Track progress in **Activity → Device**. Keep Boxvi open until the transfer finishes.
+<img src="docs/images/readme/save-icon.svg" width="23" align="middle" alt=""> **Take a file with you.** Select **Save** and choose a location. Track progress in **Activity → Device**. Keep Boxvi open until the transfer finishes.
 
-**Refresh your view.** Pull down at the top of a list on your phone or tablet. On TV, use the remote’s **Menu** button. If your remote has no Menu button, select **Settings → Device → Refresh library**.
+<img src="docs/images/readme/refresh-icon.svg" width="23" align="middle" alt=""> **Refresh your view.** Pull down at the top of a list on your phone or tablet. On TV, use the remote’s **Menu** button. If your remote has no Menu button, select **Settings → Device → Refresh library**.
 
 ## <img src="docs/images/readme/support.png" width="26" alt="" align="middle"> Help
 
