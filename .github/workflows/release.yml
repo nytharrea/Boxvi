@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -38,11 +38,14 @@ jobs:
             test "$GITHUB_REF" = refs/heads/main
           fi
           echo "VERSION=$tag" >> "$GITHUB_ENV"
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
       - name: Prepare Android tools
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          set -euo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
       - name: Test Rust, generate UniFFI and verify both APKs
         env:
           EXPECTED: ${{ vars.BOXVI_CERT_SHA256 }}
@@ -51,7 +54,7 @@ jobs:
           bash scripts/build.sh "$VERSION"
           echo "### ✅ Mobile & TV · 16 KB checks passed" >> "$GITHUB_STEP_SUMMARY"
           cat unsigned/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned
           path: unsigned/
@@ -67,7 +70,7 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: unsigned
           path: unsigned
@@ -79,7 +82,10 @@ jobs:
           [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]
           (cd unsigned && sha256sum -c SHA256SUMS)
           mkdir signed
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          if [[ ! -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]]; then
+            sdkmanager "build-tools;37.0.0"
+          fi
+          test -x "$ANDROID_HOME/build-tools/37.0.0/apksigner"
       - name: Sign offline
         env:
           STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -96,7 +102,7 @@ jobs:
           printf '%s' "$STORE" | base64 --decode > "$k"
           unset STORE
           for app in mobile tv; do
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$k" --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --v4-signing-enabled false --out "signed/$app.apk" "unsigned/$app.apk" >/dev/null 2>&1
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks "$k" --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --v4-signing-enabled false --out "signed/$app.apk" "unsigned/$app.apk" >/dev/null 2>&1
           done
           SIGN
       - name: Confirm signing identity
@@ -106,10 +112,10 @@ jobs:
           set -euo pipefail
           expected=$(printf '%s' "$EXPECTED" | tr -d ': ' | tr A-F a-f)
           for apk in signed/mobile.apk signed/tv.apk; do
-            actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/{print $NF}')
+            actual=$("$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/{print $NF}')
             test "$actual" = "$expected"
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: signed
           path: signed/*.apk
@@ -125,7 +131,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: signed
           path: signed
@@ -136,7 +142,10 @@ jobs:
           set -euo pipefail
           expected=$(printf '%s' "$EXPECTED" | tr -d ': ' | tr A-F a-f)
           [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/zipalign" ]]; then
+            sdkmanager "build-tools;37.0.0"
+          fi
           for app in mobile tv; do
             apk="signed/$app.apk"
             actual=$("$tools/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/{print $NF}')
@@ -147,7 +156,7 @@ jobs:
             mv "$apk" "Boxvi-$GITHUB_REF_NAME-$label.apk"
           done
       - name: Retrieve release inventory
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: unsigned
           path: inventory

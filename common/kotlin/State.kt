@@ -8,13 +8,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import uniffi.boxvi.BoxviApp
 import uniffi.boxvi.Entry
-import java.util.Locale
+
 
 typealias Media = uniffi.boxvi.Media
 typealias Playback = uniffi.boxvi.Playback
-
-fun amount(bytes:Long) = if(bytes >= 1000000000L) String.format(Locale.US,"%.1f GB",bytes/1e9)
-    else String.format(Locale.US,"%.1f MB",bytes/1e6)
 
 // The ViewModel retains a Rust runtime through rotations. Only presentation state lives here.
 class LibraryModel(app:Application): AndroidViewModel(app) {
@@ -36,9 +33,12 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     val files get() = screen.files
     var busy by mutableStateOf(false)
         private set
+    var refreshing by mutableStateOf(false)
+        private set
     var message by mutableStateOf("")
     var details by mutableStateOf<Entry?>(null)
     var tab by mutableIntStateOf(0)
+    var settingsTab by mutableStateOf("TorBox")
     var section by mutableStateOf("")
     var sheet by mutableStateOf("")
     var category by mutableStateOf("All")
@@ -54,10 +54,12 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     private fun render() { screen=core.snapshot() }
     private fun submit(
         done:()->Unit={},
+        pull:Boolean=false,
         action: BoxviApp.()->String
     ) {
         if(busy)return
         busy=true
+        refreshing=pull
         message=""
         viewModelScope.launch {
             try {
@@ -67,12 +69,26 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
                 if(message.isEmpty() || !connected)done()
             } catch(e:CancellationException){throw e}
             catch(e:Exception){message="Something went wrong. Please try again."}
-            finally{busy=false}
+            finally{refreshing=false;busy=false}
         }
+    }
+    fun closeSearch(){query="";searching=false}
+    fun navigate(index:Int){
+        closeSearch()
+        section=""
+        tab=index
+        if(index==2 && account==null)accountInfo()
+    }
+    val canRefresh get()=connected && sheet.isEmpty() && !(tab==1 && activityTab=="Device")
+    fun refreshCurrent(){
+        if(!canRefresh || busy)return
+        val page=tab
+        val feed=activityTab
+        submit(pull=true){refreshView(page,feed)}
     }
     fun connect(key:String?,remember:Boolean) = submit { this.connect(key,remember) }
     fun disconnect() = submit({
-        tab=0; section=""; sheet=""; details=null; pending=null
+        tab=0; settingsTab="TorBox"; section=""; sheet=""; details=null; pending=null
         query=""; searching=false; active="All"; category="All"; sort="Recent"
         activityTab="Transfers"; written=0
     }) { this.disconnect() }
@@ -91,10 +107,7 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     }
     fun switchFeed(name:String){
         activityTab=name
-        when(name){
-            "Cloud" -> submit { fetch("cloud") }
-            "RSS" -> submit { fetch("feeds") }
-        }
+        if(name=="Cloud" || name=="RSS") submit { refreshView(1,name) }
     }
     fun open(entry:Entry){
         if(busy)return
@@ -105,7 +118,7 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     fun add(source:String,link:String){
         var notice=""
         submit({
-            sheet=""; tab=1; activityTab="Transfers"; active="All"; message=notice
+            sheet=""; navigate(1); activityTab="Transfers"; active="All"; message=notice
         }){
             val result=this.add(source,link)
             notice=result.message
@@ -123,14 +136,14 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     suspend fun artwork(entry:Entry)=withContext(images){core.artwork(entry)}
     val refreshInterval get()=core.refreshInterval()
     fun tick(foreground:Boolean){
-        if(core.shouldRefresh(foreground,sheet.isEmpty()&&tab==1&&activityTab=="Transfers"))load()
+        if(core.shouldRefresh(foreground,tab,activityTab,sheet.isNotEmpty()))load()
     }
     fun cancelSave()=core.cancelSave()
     fun save(uri:Uri,media:Media){
         if(!core.beginSave(media))return
         render()
         written=0
-        sheet=""; tab=1; activityTab="Device"
+        sheet=""; navigate(1); activityTab="Device"
         viewModelScope.launch{
             val progress=launch{
                 while(isActive){delay(250);written=core.written()}

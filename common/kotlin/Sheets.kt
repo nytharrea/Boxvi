@@ -1,5 +1,7 @@
 package app.boxvi.android
 
+import uniffi.boxvi.amount
+
 import android.content.Context
 import android.content.ComponentName
 import android.content.pm.PackageManager
@@ -15,7 +17,8 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import uniffi.boxvi.Entry
@@ -73,6 +76,7 @@ import androidx.compose.ui.viewinterop.AndroidView
     val e=m.details
     val basket=m.sheet=="Basket"
     val list=if(basket)m.basket.toList() else if(m.busy)emptyList() else m.files
+    val posterKey=remember(shot){TextFieldState()}
     var input by remember(shot){mutableStateOf("")}
     var source by remember{mutableStateOf("Torrent")}
     LazyColumn(Modifier.fillMaxWidth().imePadding(),contentPadding=PaddingValues(16.dp,0.dp,16.dp,34.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -162,13 +166,13 @@ import androidx.compose.ui.viewinterop.AndroidView
                 item{Label("Optional. Boxvi sends titles to TMDB to find posters. Your poster key follows your Remember me choice. Matches may be inaccurate.",lines=6)}
                 item{Label("This product uses the TMDB API but is not endorsed or certified by TMDB.",lines=3)}
                 if(!m.screen.posters){
-                    item{OutlinedTextField(input,{input=it},Modifier.fillMaxWidth(),label={Text("TMDB key or read token")},visualTransformation=PasswordVisualTransformation(),singleLine=true)}
-                    item{Button({m.saveArt(input.trim())},enabled=input.isNotBlank()){Text("Enable posters")}}
+                    item{OutlinedSecureTextField(posterKey,Modifier.fillMaxWidth(),label={Text("TMDB key or read token")},textObfuscationMode=TextObfuscationMode.Hidden)}
+                    item{Button({m.saveArt(posterKey.text.toString().trim())},enabled=posterKey.text.isNotBlank()){Text("Enable posters")}}
                 }else item{Button({m.saveArt("")}){Text("Turn off posters")}}
             }
             "Device downloads"->{
                 item{Label("Select Save on a file and choose its destination. Keep Boxvi open. If a transfer stops, remove the partial file and start again.",lines=5)}
-                item{Button({m.tab=1;m.activityTab="Device";m.sheet=""}){Text("View downloads")}}
+                item{Button({m.navigate(1);m.activityTab="Device";m.sheet=""}){Text("View downloads")}}
             }
             "Activity updates"->item{ToggleRow("Refresh transfers","Every minute while viewing the first page in Activity.",p.auto){p.auto=it;p.persist()}}
             "Notifications"->{

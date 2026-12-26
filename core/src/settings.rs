@@ -177,11 +177,67 @@ pub fn find_fields(group: String, term: String) -> Vec<Field> {
     setting_fields()
         .into_iter()
         .filter(|f| {
-            if t.is_empty() {
-                f.group == group
-            } else {
-                f.group.to_lowercase().contains(&t) || f.label.to_lowercase().contains(&t)
-            }
+            (group.is_empty() || f.group == group)
+                && (t.is_empty()
+                    || f.group.to_lowercase().contains(&t)
+                    || f.label.to_lowercase().contains(&t))
         })
         .collect()
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct MenuItem {
+    pub panel: String,
+    pub description: String,
+}
+#[uniffi::export]
+pub fn setting_groups() -> Vec<MenuItem> {
+    let fields = setting_fields();
+    let mut groups = Vec::<MenuItem>::new();
+    for field in &fields {
+        if groups.iter().any(|row| row.panel == field.group) {
+            continue;
+        }
+        let description = fields
+            .iter()
+            .filter(|f| f.group == field.group)
+            .take(2)
+            .map(|f| f.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        groups.push(MenuItem {
+            panel: field.group.clone(),
+            description,
+        });
+    }
+    groups
+}
+#[uniffi::export]
+pub fn device_menu(query: String) -> Vec<MenuItem> {
+    let term = query.trim().to_lowercase();
+    [
+        ("Appearance", "App icon, theme and layout"),
+        ("Player & media", "Movie posters and continue watching"),
+        ("Device downloads", "Save location and transfer status"),
+        ("Activity updates", "Automatic refresh"),
+        ("License and source code", "Boxvi and the GNU GPL"),
+    ]
+    .into_iter()
+    .filter(|(panel, desc)| format!("{panel} {desc}").to_lowercase().contains(&term))
+    .map(|(panel, desc)| MenuItem {
+        panel: panel.into(),
+        description: desc.into(),
+    })
+    .collect()
+}
+
+#[test]
+fn menus() {
+    assert_eq!(setting_groups().len(), 7);
+    assert_eq!(
+        device_menu(String::new()).last().unwrap().panel,
+        "License and source code"
+    );
+    assert_eq!(device_menu("POSTERS".into())[0].panel, "Player & media");
+    assert!(find_fields("WebDAV".into(), "Stremio".into()).is_empty());
 }

@@ -13,7 +13,7 @@ Run **Actions → Release Boxvi → Run workflow → main**. This compiles both 
 3. On your own machine inspect the public certificate using `keytool -list -v -keystore YOUR_FILE -alias YOUR_ALIAS`. Set **Settings → Secrets and variables → Actions → Variables** → `BOXVI_CERT_SHA256` to the public certificate SHA-256 fingerprint. Colons are accepted. This is separate from the hash of the keystore file.
 4. Only under **Settings → Environments → release → Environment secrets**, add `ANDROID_KEYSTORE_BASE64` (single line base64 of a dedicated single-key keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Base64 is not encryption. Keep an encrypted offline backup. Never use a web converter or paste secrets into source, logs or chat. First rehearse with a disposable key in a separate test repository.
 5. Enable Actions and permit the built-in token to create tags, dispatch workflows and publish releases. Keep the four environment secrets unavailable to planning, building and publishing. The signing job uses a fresh hosted runner, no repository checkout, a network-isolated signing subprocess and a temporary file in memory. GitHub and the runner remain trusted parties. Review both APK checksums, workflow revision and tag before approving.
-6. Update `RELEASE.md` in English for each release. Run **Publish Boxvi**, select **main**, check **Publish a signed release**, and leave **First stable** off for the initial v0.1.0. The release workflow runs against the new tag. Approve only the expected signing job. If it fails, re-run the failed jobs of that tag. A pending tag blocks new releases. Never move an existing published tag.
+6. Update `RELEASE.md` in English for each release. Run **Publish Boxvi**, select **main**, check **Publish a signed release**, and leave **Move from 0.x to the first stable release** off for the initial v0.1.0. The release workflow runs against the new tag. Approve only the expected signing job. If it fails, re-run the failed jobs of that tag. A pending tag blocks new releases. Never move an existing published tag.
 7. Subsequent commits under common, core, mobile or tv use `feat:`, `fix:`, `perf:`, `ui:` or `style:`. The highest change wins. Breaking changes bump minor before 1.0 and major after. Documentation alone produces no new version. Version names are derived from tags. Notes are curated in RELEASE.md, not copied from the commit log.
 
 ## Rust workspace
@@ -22,7 +22,9 @@ Read [the runtime overview](ARCHITECTURE.md) before modifying the app. Commit th
 
 ## Local release build
 
-Use Linux x86-64 with JDK 17, Android platform 35, build tools 35.0.0, Android NDK r28c, Rust stable via rustup, Python 3.11 or newer, binutils and Bash. Set ANDROID_HOME and JAVA_HOME. Set ANDROID_NDK_HOME to the NDK installation. Run `bash scripts/build.sh v0.1.0`. Generated UniFFI bindings and native libraries are created before Gradle runs. Open the project in Android Studio after that step.
+Use Linux x86-64 with JDK 25 (JVM bytecode 17), Android platform 37.2, build tools 37.0.0, Android NDK r30 (30.0.16248370), CMake, Ninja, Clang, Rust stable via rustup, Python 3.11 or newer, binutils and Bash. Set ANDROID_HOME and JAVA_HOME. Set ANDROID_NDK_HOME to the NDK installation. Run `bash scripts/build.sh v0.1.0`. Generated UniFFI bindings and native libraries are created before Gradle runs. Open the project in Android Studio after that step.
+
+The publishing preflight uses Node.js 26.15.1 from `.node-version`. Run `node scripts/check-release.mjs` in a Git checkout. Hosted actions use their own Node runtime. The Android app ships no Node runtime. Keep the full history when cloning. For a SHA-256 repository use a Git version with SHA-256 support and check `git rev-parse --show-object-format` before fetching into an existing directory.
 
 ## Before shipping
 
@@ -65,7 +67,7 @@ Review Dependabot changes manually. Cargo uses the committed lockfile. To refres
 ```bash
 bash scripts/native.sh
 bash gradlew --write-locks --write-verification-metadata sha256 :mobile:releaseInventory :tv:releaseInventory :mobile:assembleRelease :tv:assembleRelease
-git diff -- gradle/verification-metadata.xml mobile/gradle.lockfile tv/gradle.lockfile
+git diff -- settings-gradle.lockfile gradle/verification-metadata.xml mobile/gradle.lockfile tv/gradle.lockfile
 ```
 
 Validate new hashes against the upstream publisher before accepting them. Bootstrap hashes establish a local baseline. Never auto-accept verification changes in CI. To compare two unsigned builds of the same committed revision locally, use `bash scripts/repeat-build.sh v0.1.0`. Keep the same Rust, JDK, SDK, NDK and Linux versions. A repeatability test on one machine does not establish reproducibility on other hosts. ECDSA signatures are excluded.
@@ -74,4 +76,4 @@ Validate new hashes against the upstream publisher before accepting them. Bootst
 
 Check the pin in core/src/updater.rs before the first release. The updater uses the GitHub release asset SHA-256 digest and the pinned Android certificate. It does not perform SLSA verification on the phone. Updates are user-initiated and require Android installer confirmation. This APK installation permission targets direct GitHub distribution. Review store policy before publishing through an app store.
 
-Baseline profile rules are hand-written launch hints. Measure startup on a real device. No SQL database is used. For upgrade testing use the manual state checks in GITHUB-TR.md. Rust zeroizes selected owned input buffers. Kotlin strings and platform networking internals can retain copies. The release guard rejects common direct logging calls in project sources. Do not collect raw logs with account data. The network policy applies to Android traffic. Rust uses its own TLS stack.
+Baseline profile rules are hand-written launch hints. Measure startup on a real device. No SQL database is used. For upgrades use the device checks above. Rust zeroizes selected owned input buffers. Kotlin strings and platform networking internals can retain copies. The release guard rejects common direct logging calls in project sources. Do not collect raw logs with account data. The network policy applies to Android traffic. Rust uses its own TLS stack.

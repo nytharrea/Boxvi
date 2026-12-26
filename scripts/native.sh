@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-ndk="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+ndk="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/30.0.16248370}"
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 test -x "$bin/llvm-readelf"
 cd core
@@ -12,10 +12,11 @@ target/debug/bindings generate --library target/debug/libboxvi.so --language kot
 for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
     target=${pair%:*}
     abi=${pair#*:}
-    rustup target add "$target"
+    rustup target list --installed | grep -Fx "$target" >/dev/null || rustup target add "$target"
     triple=${target/armv7-/armv7a-}
     key=${target//-/_}
     export "CC_$key=$bin/${triple}26-clang"
+    export "CXX_$key=$bin/${triple}26-clang++"
     export "AR_$key=$bin/llvm-ar"
     export "CARGO_TARGET_${key^^}_LINKER=$bin/${triple}26-clang"
     RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo build --lib --release --locked --target "$target"

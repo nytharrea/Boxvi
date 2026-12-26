@@ -46,3 +46,10 @@ The transfer is foreground-only. There is no resumable chunk store, UIDT job or 
 Keep new API payloads, application decisions and side effects in Rust. Give Compose typed results rather than arbitrary JSON. Add a callback trait when a feature needs Android-only functionality. The generated binding directory is recreated by the native build. There is no hand-written JNI. Android UniFFI bindings use JNA.
 
 Run `cargo test --manifest-path core/Cargo.toml --workspace --locked` and `python3 scripts/release-guard.py` before the full build. The guard detects common networking and JSON imports in app Kotlin. APK checks validate three native entry points per ABI along with alignment, the package identity, and the included GPL text. These tests complement device testing. See [BUILD.md](BUILD.md).
+
+
+## UI and device boundary
+
+Rust chooses the refresh operation for the current view, groups and searches settings, formats transfer sizes, prepares save names and computes playback progress. The Rust client also owns paging, request encoding, account state, the basket, transfer cancellation and release verification. See [TorBox API coverage](docs/TORBOX-API.md).
+
+The shared Material 3 Expressive UI renders Rust snapshots. Kotlin connects Compose gestures, D-pad and Menu events, window and lifecycle callbacks, Android Keystore, the document picker, the platform player, package installation and launcher aliases. Android stores display choices locally. The application never needs a TorBox credential during a build.

@@ -1,5 +1,7 @@
 package app.boxvi.android
 
+import uniffi.boxvi.amount
+
 import android.content.Context
 import android.content.ComponentName
 import android.content.pm.PackageManager
@@ -107,7 +109,6 @@ import kotlin.random.Random
         verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(11.dp)){
         item(span={GridItemSpan(maxLineSpan)}){
             Column(verticalArrangement=Arrangement.spacedBy(16.dp)){
-                if(m.searching)OutlinedTextField(m.query,{m.query=it},Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("Search loaded files")},shape=round(28),trailingIcon={IconButton({m.query="";m.searching=false}){Glyph(R.drawable.ic_close,"Close search")}})
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                         listOf("All","Movies","Series","Anime","Other").forEach{Pick(it,m.category==it){m.category=it}}
@@ -123,8 +124,8 @@ import kotlin.random.Random
                                 Cover(m,watch.media.entry,Modifier.size(47.dp,60.dp).clip(round(14)),true)
                                 Column(Modifier.weight(1f).padding(start=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                                     Label(watch.media.entry.display,color=colors.onSurface,bold=true,lines=1)
-                                    Label("${(watch.duration-watch.at+59999)/60000} min left",size=11)
-                                    Progress((100L*watch.at/watch.duration).toInt())
+                                    Label("${uniffi.boxvi.minutesLeft(watch.at,watch.duration)} min left",size=11)
+                                    Progress(uniffi.boxvi.progressPercent(watch.at.toLong(),watch.duration.toLong()))
                                 }
                             }
                         }
@@ -193,7 +194,7 @@ import kotlin.random.Random
                 Info(R.drawable.ic_save,f?.name?:"Device downloads",m.screen.deviceMessage.ifBlank{"Choose a file from your library and tap Save."})
                 if(f!=null){
                     Label("${amount(m.written)} of ${amount(f.bytes)}",Modifier.padding(10.dp))
-                    if(f.bytes>0)Progress((100.0*m.written/f.bytes).toInt())
+                    if(f.bytes>0)Progress(uniffi.boxvi.progressPercent(m.written,f.bytes))
                     Label("Keep Boxvi open until the download finishes.",Modifier.padding(12.dp))
                     OutlinedButton({m.cancelSave()}){Text("Stop saving")}
                 }

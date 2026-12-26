@@ -5,88 +5,103 @@
 <p align="center">
   <a href="https://github.com/nytharrea/Boxvi/releases"><img src="docs/images/readme/download.svg" width="101" alt="Download Boxvi"></a>
   <a href="#install"><img src="docs/images/readme/android.svg" width="99" alt="Android 8.0 or later"></a>
-  <a href="LICENSE"><img src="docs/images/readme/gpl.svg" width="74" alt="GPL version 3 only"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="https://img.shields.io/github/downloads/nytharrea/Boxvi/total?style=flat-square&amp;label=Downloads&amp;labelColor=14283e&amp;color=19778c" alt="Total release asset downloads"></a>
+  <img src="https://komarev.com/ghpvc/?username=nytharrea-boxvi&amp;label=Views&amp;color=23756c&amp;style=flat-square" alt="README views">
 </p>
 
-<p align="center">Find, play and save your TorBox files.<br>
-On your phone, tablet or Android TV.</p>
+<p align="center"><strong>From a magnet link to movie night.</strong><br>Browse, play and save your TorBox files on your phone, tablet or TV.</p>
+
+> **Boxvi is an independent hobby project.** It is not an official TorBox.app product. TorBox does not develop, sponsor or endorse Boxvi.
+
+### Phones & tablets
 
 <p align="center">
-  <a href="docs/images/readme/library.png"><img src="docs/images/readme/library-card.png" alt="Library with poster covers and Continue watching. Open the full screen." width="348"></a>
-  <a href="docs/images/readme/activity.png"><img src="docs/images/readme/activity-card.png" alt="Activity with transfer speeds and progress. Open the full screen." width="348"></a>
+  <a href="docs/images/readme/mobile/connect.png"><img src="docs/images/readme/mobile/connect.png" alt="Android · Connect with a TorBox API key" width="31%"></a>
+  <a href="docs/images/readme/mobile/library.png"><img src="docs/images/readme/mobile/library.png" alt="Android · Poster grid and Continue watching" width="31%"></a>
+  <a href="docs/images/readme/mobile/torrent.png"><img src="docs/images/readme/mobile/torrent.png" alt="Android · Add a torrent with a magnet link" width="31%"></a>
 </p>
-
-<details>
-<summary><strong>View all five screenshots</strong></summary>
 
 <p align="center">
-  <a href="docs/images/readme/connect.png"><img src="docs/images/readme/connect.png" width="242" alt="Connect your TorBox account"></a>
-  <a href="docs/images/readme/library.png"><img src="docs/images/readme/library.png" width="242" alt="Browse the poster grid"></a>
-  <a href="docs/images/readme/list.png"><img src="docs/images/readme/list.png" width="242" alt="Compare files in the compact list"></a>
-  <a href="docs/images/readme/activity.png"><img src="docs/images/readme/activity.png" width="242" alt="Track active transfers"></a>
-  <a href="docs/images/readme/settings.png"><img src="docs/images/readme/settings.png" width="242" alt="Manage preferences in Settings"></a>
+  <a href="docs/images/readme/mobile/activity.png"><img src="docs/images/readme/mobile/activity.png" alt="Android · Transfer progress and download speed" width="31%"></a>
+  <a href="docs/images/readme/mobile/play.png"><img src="docs/images/readme/mobile/play.png" alt="Android · Player with an illustrative still" width="31%"></a>
+  <a href="docs/images/readme/mobile/settings.png"><img src="docs/images/readme/mobile/settings.png" alt="Android · TorBox account and settings categories" width="31%"></a>
 </p>
 
-<p align="center"><sub>Android app screens with sample files. Tap a screen to see it full size.</sub></p>
+### Android TV & Google TV
 
-</details>
+<p align="center">
+  <a href="docs/images/readme/tv/connect.png"><img src="docs/images/readme/tv/connect.png" alt="Android TV · Connect with a TorBox API key" width="48%"></a>
+  <a href="docs/images/readme/tv/library.png"><img src="docs/images/readme/tv/library.png" alt="Android TV · Poster grid and Continue watching" width="48%"></a>
+</p>
 
-## <img src="docs/images/readme/explore.png" width="26" alt="" align="middle"> Inside Boxvi
+<p align="center">
+  <a href="docs/images/readme/tv/torrent.png"><img src="docs/images/readme/tv/torrent.png" alt="Android TV · Add a torrent with a magnet link" width="48%"></a>
+  <a href="docs/images/readme/tv/activity.png"><img src="docs/images/readme/tv/activity.png" alt="Android TV · Transfer progress and download speed" width="48%"></a>
+</p>
 
-**Find a file.** Browse covers or switch to a compact list to compare sizes. Search loaded files and keep a shortlist in your Basket.
+<p align="center">
+  <a href="docs/images/readme/tv/play.png"><img src="docs/images/readme/tv/play.png" alt="Android TV · Player with an illustrative still" width="48%"></a>
+  <a href="docs/images/readme/tv/settings.png"><img src="docs/images/readme/tv/settings.png" alt="Android TV · TorBox account and settings categories" width="48%"></a>
+</p>
 
-**Pick up where you paused.** Resume supported videos from **Continue watching**. Your place and Basket are saved for this session.
-
-**Follow a download.** Tap **+** to add a magnet link, web address or NZB link. Open **Activity** to see speeds, check what’s ready or browse cloud transfers and RSS feeds.
-
-**Save a copy.** Select a file, tap **Save** and choose a folder. Save one file at a time and keep Boxvi open until it finishes.
-
-**Make it yours.** Choose a Midnight, AMOLED or Light theme. Pick the Boxvi or Cloud icon for your home screen.
+<p align="center"><sub>Open any screen to see it full size. These Compose previews use sample files and accounts. The player shows an illustrative still.</sub></p>
 
 <a name="install"></a>
 
 ## <img src="docs/images/readme/setup.png" width="26" alt="" align="middle"> Get started
 
-You’ll need Android 8.0 or later, an internet connection and a TorBox account.
+1. Open [**Releases**](https://github.com/nytharrea/Boxvi/releases) and expand **Assets**. Choose **Mobile.apk** for a phone or tablet, or **TV.apk** for Android TV or Google TV.
+2. Install the APK on a device running Android 8 or newer.
+3. Copy your API key from [TorBox settings](https://torbox.app/settings) and select **Connect to TorBox**. Leave **Remember me** off on shared devices.
 
-1. Open [**Releases**](https://github.com/nytharrea/Boxvi/releases) and expand **Assets**.
-2. Install the file ending in **Mobile.apk** on a phone or tablet. Choose **TV.apk** for Android TV or Google TV.
-3. Copy your API key from [TorBox settings](https://torbox.app/settings), paste it into Boxvi and tap **Connect to TorBox**. Leave **Remember me** off on shared devices.
+You’ll need your own TorBox account. Boxvi comes without media. Only add files you have permission to access.
+
+## <img src="docs/images/readme/explore.png" width="26" alt="" align="middle"> A tour of Boxvi
+
+**Add a transfer.** In Library, select **+**, choose **Torrent**, **Web** or **Usenet**, paste a magnet link, a web address or an NZB link and select **Add transfer**. Follow it in **Activity**.
+
+**Choose what to watch.** Open a ready item and select **Play** next to the video. **Continue watching** remembers your place during this session. Use **+ Basket** to set a file aside.
+
+**Take a file with you.** Select **Save** and choose a location. Track progress in **Activity → Device**. Keep Boxvi open until the transfer finishes.
+
+**Refresh your view.** Pull down at the top of a list on your phone or tablet. On TV, use the remote’s **Menu** button. If your remote has no Menu button, select **Settings → Device → Refresh library**.
 
 ## <img src="docs/images/readme/support.png" width="26" alt="" align="middle"> Help
 
 <details>
-<summary><strong>Where can I find the rest of my files?</strong></summary>
+<summary><strong>Why can’t I find a file?</strong></summary>
 
-Boxvi searches only the files you’ve loaded. Clear the search, choose **All** and tap **Load more** at the bottom of the library. Then search again.
-
-</details>
-
-<details>
-<summary><strong>Can I use movie posters?</strong></summary>
-
-Boxvi creates covers on your device by default. To look up posters, add your own TMDB key under **Settings → Player &amp; media**. This sends titles to TMDB for matching.
+Search covers loaded files. Clear the search, choose **All** and select **Load more** at the bottom of your library. Then search again.
 
 </details>
 
 <details>
-<summary><strong>How do I update Boxvi?</strong></summary>
+<summary><strong>Where can I change the look and posters?</strong></summary>
 
-Select **Check for updates** on the sign-in screen or under **Settings → Account &amp; privacy**. You can also install the latest APK for your device from [Releases](https://github.com/nytharrea/Boxvi/releases).
+Go to **Settings → Device → Appearance** for the theme, home screen icon and poster grid. Boxvi draws covers locally by default. Adding a TMDB key under **Player &amp; media** sends titles to TMDB to look up posters.
 
 </details>
 
 <details>
-<summary><strong>What if a file won’t play or save?</strong></summary>
+<summary><strong>Where do I check for updates or sign out?</strong></summary>
 
-Playback depends on the formats your device supports. If a save stops, remove the incomplete copy and start again. For help, [open an issue](https://github.com/nytharrea/Boxvi/issues) with your device model and Android version. Keep your API key and personal details private.
+Open **Settings → TorBox account**. Select **Check for updates** to look for a release, or **Sign out** to remove saved keys and clear this session’s basket and watch history.
+
+</details>
+
+<details>
+<summary><strong>What if playback or a download stops?</strong></summary>
+
+Playback depends on your device’s supported formats. Try saving the file and opening it with a compatible player. If a download stops, remove the partial copy before trying again.
 
 </details>
 
 ---
 
-[Report an issue](https://github.com/nytharrea/Boxvi/issues) · [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [Build](BUILD.md)
+[Report an issue](https://github.com/nytharrea/Boxvi/issues) · [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [Build](BUILD.md) · [API coverage](docs/TORBOX-API.md)
 
-<sub>© Boxvi contributors. Released under the <a href="LICENSE">GNU GPL v3 only</a>, without warranty. Forks are welcome. The <a href="TRADEMARK.md">Boxvi name and logos</a> are reserved. Use <a href="BRANDING.md">your own branding</a> when distributing a modified app independently.</sub>
+<sub>© Boxvi contributors. Released under the <a href="LICENSE">GNU GPL v3 only</a>, without warranty. Forks are welcome. Please follow the <a href="TRADEMARK.md">name and logo policy</a>.</sub>
 
-<sub>Boxvi is an independent client with no affiliation to TorBox. This product uses the TMDB API but is not endorsed or certified by TMDB.</sub>
+<sub>This product uses the TMDB API but is not endorsed or certified by TMDB.</sub>

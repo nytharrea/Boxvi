@@ -1,5 +1,5 @@
 use crate::services::latest_update;
-use ring::digest::{digest, Context, SHA256};
+use aws_lc_rs::digest::{digest, Context, SHA256};
 use serde_json::Value;
 use std::{
     fs::OpenOptions,
@@ -50,19 +50,19 @@ impl Update {
     }
     pub fn download(&self, path: String) -> bool {
         let run = || -> Option<()> {
-            let r = ureq::AgentBuilder::new()
-                .https_only(true)
-                .redirects(5)
-                .timeout(Duration::from_secs(180))
+            let r = crate::services::http_config()
+                .max_redirects(5)
+                .timeout_global(Some(Duration::from_secs(180)))
                 .build()
+                .new_agent()
                 .get(&self.url)
-                .set("User-Agent", "Boxvi-Android")
+                .header("User-Agent", "Boxvi-Android")
                 .call()
                 .ok()?;
             if r.status() != 200 {
                 return None;
             }
-            let mut input = r.into_reader();
+            let mut input = r.into_body().into_reader();
             let mut file = OpenOptions::new()
                 .write(true)
                 .truncate(true)

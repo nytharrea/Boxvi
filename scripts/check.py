@@ -13,7 +13,7 @@ def check_elf(file):
         raise ValueError("ELF segments are not aligned to 16 KB")
 
 def verify(apk, package, version, code):
-    tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
+    tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/37.0.0"
     subprocess.run([tools/"zipalign", "-c", "-P", "16", "4", apk],check=True)
     info = subprocess.check_output([tools/"aapt","dump","badging",apk],text=True)
     for field, expected in (("name",package),("versionName",version),("versionCode",code)):

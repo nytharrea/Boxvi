@@ -5,7 +5,8 @@
 - Add magnet, web and NZB links. Check transfer progress, cloud jobs and RSS feeds in Activity.
 - Choose a file to save on your device. Keep Boxvi open until it finishes.
 - Save your account on a personal device with Remember me. Sign out to remove it.
-- Check for updates from the sign-in screen or account settings.
+- Check for updates under **Settings → TorBox account**.
+- Pull down to refresh on phones and tablets. On Android TV, press Menu on your remote.
 
 ## 🎨 Make it yours
 

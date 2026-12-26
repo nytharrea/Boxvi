@@ -9,13 +9,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import uniffi.boxvi.Entry
@@ -89,7 +94,7 @@ class Prefs(val ctx:Context){
     fun persist(){store.edit().putString("theme",theme).putBoolean("grid",grid).putBoolean("cinema",cinema).putBoolean("auto",auto).apply()}
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
 @Composable fun Home(m:LibraryModel=viewModel()){
     val ctx=LocalContext.current
     val prefs=remember{Prefs(ctx.applicationContext)}
@@ -107,7 +112,7 @@ class Prefs(val ctx:Context){
     val save:(Media)->Unit={file->
         if(!m.busy && m.saving==null) {
             m.pending=file
-            try { picker.launch(file.name.substringAfterLast('/').take(180)) }
+            try { picker.launch(uniffi.boxvi.suggestedName(file.name)) }
             catch(e:Exception){m.pending=null;m.message="No file picker is available on this device."}
         } else m.message="Wait for the current transfer to finish."
     }
@@ -118,14 +123,29 @@ class Prefs(val ctx:Context){
             m.tick(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
         }
     }
-    MaterialTheme(colorScheme=scheme){
+    val tv=LocalConfiguration.current.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK ==
+        android.content.res.Configuration.UI_MODE_TYPE_TELEVISION || ctx.packageName.endsWith(".tv")
+    MaterialExpressiveTheme(colorScheme=scheme,motionScheme=MotionScheme.expressive()){
         val playing=m.playing
-        if(playing!=null){Player(m,playing);return@MaterialTheme}
+        if(playing!=null){Player(m,playing);return@MaterialExpressiveTheme}
         BackHandler(m.connected&&(m.tab!=0||m.searching||m.section!="")){
-            when{m.section!=""->m.section="";m.tab!=0->m.tab=0;else->{m.searching=false;m.query=""}}
+            when{m.searching->m.closeSearch();m.section!=""->m.section="";else->m.navigate(0)}
         }
         Surface(Modifier.fillMaxSize(),color=colors.background){
-            Column(Modifier.safeDrawingPadding().fillMaxSize()){
+            Column(Modifier.safeDrawingPadding().fillMaxSize().onPreviewKeyEvent { event ->
+                val key=event.nativeKeyEvent
+                if(tv && m.canRefresh && key.keyCode==android.view.KeyEvent.KEYCODE_MENU){
+                    if(key.action==android.view.KeyEvent.ACTION_DOWN && key.repeatCount==0)m.refreshCurrent()
+                    true
+                }else false
+            }){
+                if(m.connected && m.searching){
+                    val focus=remember{FocusRequester()}
+                    OutlinedTextField(m.query,{m.query=it},Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp).focusRequester(focus),
+                        placeholder={Text(if(m.tab==2)"Search settings" else "Search loaded files")},singleLine=true,shape=round(28),
+                        leadingIcon={Glyph(R.drawable.ic_search)},trailingIcon={IconButton({m.closeSearch()}){Glyph(R.drawable.ic_close,"Close search")}})
+                    LaunchedEffect(focus){focus.requestFocus()}
+                }else
                 Row(Modifier.fillMaxWidth().background(tile.copy(alpha=.75f)).padding(horizontal=14.dp,vertical=9.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     Row(Modifier.weight(1f).clip(round(20)).clickable{if(m.connected)m.panel("Account")else m.panel("Appearance")},verticalAlignment=Alignment.CenterVertically){
@@ -136,25 +156,30 @@ class Prefs(val ctx:Context){
                         BadgedBox(badge={if(m.basket.isNotEmpty())Badge{Text(m.basket.size.toString())}}){
                             Action(R.drawable.ic_basket,"Basket"){m.panel("Basket")}
                         }
-                        Action(R.drawable.ic_search,"Search"){
-                            m.tab=0;m.searching=!m.searching;if(!m.searching)m.query=""
-                        }
-                        Action(R.drawable.ic_refresh,"Refresh"){when{
-                            m.tab==1&&m.activityTab in listOf("Cloud","RSS")->m.switchFeed(m.activityTab)
-                            m.tab==2->m.accountInfo()
-                            else->m.load()
-                        }}
+                        if(m.tab!=1)Action(R.drawable.ic_search,if(m.tab==2)"Search settings" else "Search files"){m.searching=true}
                         Action(R.drawable.ic_bell,"Notifications"){m.panel("Notifications")}
                     } else Action(R.drawable.ic_tiles,"Appearance"){m.panel("Appearance")}
                 }
-                if(m.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(m.busy && (!m.refreshing || tv || !m.canRefresh)) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(m.message!=""&&m.sheet=="") Notice(m)
                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
                     if(!m.connected) Login(m,prefs)
-                    else when(m.tab){
-                        0->LibraryScreen(m,prefs)
-                        1->ActivityScreen(m)
-                        2->Settings(m,prefs)
+                    else {
+                        val content: @Composable ()->Unit = {
+                            when(m.tab){
+                                0->LibraryScreen(m,prefs)
+                                1->ActivityScreen(m)
+                                2->Settings(m,prefs)
+                            }
+                        }
+                        if(tv || (m.tab==1 && m.activityTab=="Device")) content()
+                        else {
+                            val pull=rememberPullToRefreshState()
+                            PullToRefreshBox(isRefreshing=m.refreshing,onRefresh=m::refreshCurrent,
+                                state=pull,modifier=Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter,
+                                indicator={PullToRefreshDefaults.LoadingIndicator(pull,m.refreshing,Modifier.align(Alignment.TopCenter))}
+                            ){content()}
+                        }
                     }
                     if(m.connected&&m.tab==0) FloatingActionButton({m.sheet="Add to TorBox"},Modifier.align(Alignment.BottomEnd).padding(18.dp),containerColor=Color(0xff36c5c8),contentColor=Color(0xff042731),shape=round(23)){
                         Glyph(R.drawable.ic_add,"Add to TorBox",27,Color(0xff042731))
@@ -164,7 +189,7 @@ class Prefs(val ctx:Context){
                     listOf("Library","Activity","Settings").forEachIndexed {i,t->
                         val fg=if(m.tab==i)colors.onSecondary else colors.onSurface
                         Row(Modifier.weight(1f).heightIn(min=46.dp).clip(round(if(i==1)10 else 24)).background(if(m.tab==i)colors.secondary else chip)
-                            .clickable{m.tab=i;m.section="";if(i==2&&m.account==null)m.accountInfo()}.padding(horizontal=3.dp),
+                            .clickable{m.navigate(i)}.padding(horizontal=3.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
                             Glyph(listOf(R.drawable.ic_stack,R.drawable.ic_pulse,R.drawable.ic_tiles)[i],size=16,color=fg)
                             Label(t,Modifier.padding(start=5.dp),fg,12,true,1)
@@ -175,7 +200,7 @@ class Prefs(val ctx:Context){
             }
         }
         if(m.sheet.isNotEmpty()){
-            ModalBottomSheet(onDismissRequest={m.sheet=""},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=tile){
+            ModalBottomSheet(onDismissRequest={m.sheet=""},sheetState=rememberBottomSheetState(SheetValue.Hidden,setOf(SheetValue.Hidden,SheetValue.Expanded)),containerColor=tile){
                 SheetContent(m,prefs,save)
             }
         }
@@ -188,7 +213,7 @@ class Prefs(val ctx:Context){
     }
 }
 @Composable fun Login(m:LibraryModel,p:Prefs){
-    var key by remember {mutableStateOf("")}
+    val key=remember {TextFieldState()}
     val saved=m.screen.remembered
     var persist by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(max=530.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.Center){
@@ -200,15 +225,12 @@ class Prefs(val ctx:Context){
             Button({m.connect(null,true)},enabled=!m.busy){Text("Use saved account")}
             TextButton({m.disconnect()},enabled=!m.busy){Text("Forget saved account")}
         }else{
-            OutlinedTextField(key,{key=it},Modifier.fillMaxWidth(),label={Text("TorBox API key")},singleLine=true,shape=round(19),visualTransformation=PasswordVisualTransformation())
+            OutlinedSecureTextField(key,Modifier.fillMaxWidth(),label={Text("TorBox API key")},shape=round(19),textObfuscationMode=TextObfuscationMode.Hidden)
             ToggleRow("Remember me","Save my TorBox and poster keys on this device.",persist){persist=it}
-            Button({m.connect(key,persist)},Modifier.fillMaxWidth().padding(vertical=16.dp).height(54.dp),enabled=key.isNotBlank()&&!m.busy){
+            Button({m.connect(key.text.toString(),persist)},Modifier.fillMaxWidth().padding(vertical=16.dp).height(54.dp),enabled=key.text.isNotBlank()&&!m.busy){
                 Text(if(m.busy)"Connecting…" else "Connect to TorBox")
             }
         }
-        UpdateButton()
-        TextButton({m.panel("License")}){Text("License and source code")}
-        Label("Find your key in TorBox account settings. Sign out to remove saved keys.",lines=4)
     }
 }
 

@@ -12,28 +12,41 @@ fn encode(s: &str) -> String {
         })
         .collect()
 }
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(35))
-        .build()
+// Use the same TLS provider on every Android ABI, including the updater.
+pub(crate) fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
 }
-fn read(r: ureq::Response, n: u64) -> Option<Vec<u8>> {
+fn agent() -> ureq::Agent {
+    http_config()
+        .timeout_global(Some(Duration::from_secs(35)))
+        .build()
+        .new_agent()
+}
+fn read(r: ureq::http::Response<ureq::Body>, n: u64) -> Option<Vec<u8>> {
+    if !r.status().is_success() {
+        return None;
+    }
     let mut buf = vec![];
-    r.into_reader().take(n + 1).read_to_end(&mut buf).ok()?;
+    r.into_body()
+        .into_reader()
+        .take(n + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
     (buf.len() <= n as usize).then_some(buf)
 }
-fn decode(r: ureq::Response) -> Option<Value> {
+fn decode(r: ureq::http::Response<ureq::Body>) -> Option<Value> {
     serde_json::from_slice(&read(r, 12_000_000)?).ok()
 }
 fn https(s: &str) -> bool {
     s.starts_with("https://") && s.len() > 8 && !s.chars().any(char::is_whitespace)
 }
-fn method(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
+fn method(kind: &str) -> Option<(&'static str, &'static str, Option<&'static str>)> {
     match kind {
-        "Torrent" => Some(("torrents", "torrent_id", "controltorrent")),
-        "Usenet" => Some(("usenet", "usenet_id", "controlusenetdownload")),
-        "Web" => Some(("webdl", "web_id", "controlwebdownload")),
+        "Torrent" => Some(("torrents", "torrent_id", Some("controltorrent"))),
+        "Usenet" => Some(("usenet", "usenet_id", Some("controlusenetdownload"))),
+        "Web" => Some(("webdl", "web_id", None)),
         _ => None,
     }
 }
@@ -47,16 +60,29 @@ pub(crate) fn call(key: &str, action: &str, args: &Value) -> Result<Value, &'sta
         method(args["source"].as_str().unwrap_or("Torrent")).ok_or(INVALID)?;
     let id = args["id"].as_u64();
     let client = agent();
-    let req = |verb: &str, url: &str| {
+    let endpoint = |path: &str| format!("https://api.torbox.app/v1/api/{path}");
+    let get = |url: &str| {
         client
-            .request(verb, &format!("https://api.torbox.app/v1/api/{url}"))
-            .set("Authorization", &format!("Bearer {key}"))
+            .get(endpoint(url))
+            .header("Authorization", format!("Bearer {key}"))
+            .call()
     };
-    let get = |url: &str| req("GET", url).call();
+    let post = |url: &str| {
+        client
+            .post(endpoint(url))
+            .header("Authorization", format!("Bearer {key}"))
+    };
     let send = |verb: &str, url: &str, data: Value| {
-        req(verb, url)
-            .set("Content-Type", "application/json")
-            .send_string(&data.to_string())
+        let request = match verb {
+            "PUT" => client
+                .put(endpoint(url))
+                .header("Authorization", format!("Bearer {key}")),
+            "POST" => post(url),
+            _ => unreachable!("Only POST and PUT carry a JSON body"),
+        };
+        request
+            .header("Content-Type", "application/json")
+            .send(data.to_string())
     };
     let response = match action {
         "account" => get("user/me?settings=true"),
@@ -82,7 +108,7 @@ pub(crate) fn call(key: &str, action: &str, args: &Value) -> Result<Value, &'sta
         {
             send(
                 "POST",
-                &format!("{path}/{control}"),
+                &format!("{path}/{}", control.ok_or(INVALID)?),
                 json!({"operation":action,(id_key):id.ok_or(INVALID)?}),
             )
         }
@@ -99,7 +125,7 @@ pub(crate) fn call(key: &str, action: &str, args: &Value) -> Result<Value, &'sta
                 return Err("Enter a web address.");
             }
             if path == "webdl" {
-                req("POST", "webdl/createwebdownload").send_form(&[("link", link)])
+                post("webdl/createwebdownload").send_form([("link", link)])
             } else {
                 let (route, field) = if path == "torrents" {
                     ("torrents/createtorrent", "magnet")
@@ -107,16 +133,17 @@ pub(crate) fn call(key: &str, action: &str, args: &Value) -> Result<Value, &'sta
                     ("usenet/createusenetdownload", "link")
                 };
                 let boundary = "BoxviFormBoundary56314";
-                req("POST",route).set("Content-Type",&format!("multipart/form-data; boundary={boundary}")).send_string(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{link}\r\n--{boundary}--\r\n"))
+                post(route).header("Content-Type",format!("multipart/form-data; boundary={boundary}")).send(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{link}\r\n--{boundary}--\r\n"))
             }
         }
         _ => return Err(INVALID),
     };
     let res = match response {
-        Ok(v) => v,
-        Err(ureq::Error::Status(401 | 403, _)) => return Err("Check your account and plan."),
-        Err(ureq::Error::Status(429, _)) => return Err("Please wait a minute and try again."),
-        Err(ureq::Error::Status(..)) => return Err(FAILED),
+        Ok(v) if v.status().is_success() => v,
+        Ok(_) => return Err(FAILED),
+        Err(ureq::Error::StatusCode(401 | 403)) => return Err("Check your account and plan."),
+        Err(ureq::Error::StatusCode(429)) => return Err("Please wait a minute and try again."),
+        Err(ureq::Error::StatusCode(_)) => return Err(FAILED),
         Err(_) => return Err("Check your connection and try again."),
     };
     let mut v = decode(res).ok_or(FAILED)?;
@@ -148,7 +175,7 @@ pub(crate) fn poster(api_key: String, title: String, series: bool) -> Vec<u8> {
         let req = if key.contains('.') {
             client
                 .get(&url)
-                .set("Authorization", &format!("Bearer {key}"))
+                .header("Authorization", format!("Bearer {key}"))
         } else {
             client.get(&format!("{url}&api_key={}", encode(key)))
         };
@@ -181,13 +208,13 @@ impl FileStream {
     }
     pub fn new(url: String) -> Self {
         let response = if https(&url) {
-            ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(20))
-                .timeout_read(Duration::from_secs(35))
-                .redirects(0)
+            http_config()
+                .timeout_connect(Some(Duration::from_secs(20)))
+                .timeout_per_read(Some(Duration::from_secs(35)))
                 .build()
+                .new_agent()
                 .get(&url)
-                .set("Accept-Encoding", "identity")
+                .header("Accept-Encoding", "identity")
                 .call()
                 .ok()
                 .filter(|r| r.status() == 200)
@@ -195,7 +222,9 @@ impl FileStream {
             None
         };
         Self {
-            reader: Mutex::new(response.map(|r| r.into_reader() as Box<dyn Read + Send>)),
+            reader: Mutex::new(
+                response.map(|r| Box::new(r.into_body().into_reader()) as Box<dyn Read + Send>),
+            ),
         }
     }
     pub fn chunk(&self) -> Option<Vec<u8>> {
@@ -210,7 +239,8 @@ impl FileStream {
 #[test]
 fn valid_routes() {
     assert_eq!(encode("a&+ ?"), "a%26%2B%20%3F");
-    assert_eq!(method("Web").unwrap().1, "web_id");
+    assert_eq!(method("Web").unwrap(), ("webdl", "web_id", None));
+    assert!(call("x", "pause", &json!({"source":"Web","id":1})).is_err());
     assert!(call("x", "add", &json!({"link":"url"})).is_err());
     assert!(call("x", "link", &json!({"id":-1})).is_err());
     assert!(call("x", "delete", &json!({})).is_err());
@@ -240,7 +270,7 @@ pub(crate) fn latest_update(tv: bool) -> String {
         let label = if tv { "TV" } else { "Mobile" };
         let response = agent()
             .get("https://api.github.com/repos/nytharrea/Boxvi/releases/latest")
-            .set("User-Agent", "Boxvi-Android")
+            .header("User-Agent", "Boxvi-Android")
             .call()
             .ok()?;
         let data: Value = serde_json::from_slice(&read(response, 1048576)?).ok()?;

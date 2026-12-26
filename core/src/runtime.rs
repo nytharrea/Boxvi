@@ -102,9 +102,12 @@ fn args(e: &Entry) -> Value {
     json!({"id":e.id,"source":e.source})
 }
 fn lines(data: &Value, kind: &str) -> Vec<Line> {
-    data.as_array()
-        .into_iter()
-        .flatten()
+    let rows = match data {
+        Value::Array(rows) => rows.as_slice(),
+        Value::Object(_) if kind == "feeds" => std::slice::from_ref(data),
+        _ => &[],
+    };
+    rows.iter()
         .map(|v| {
             let title = text(
                 &v[match kind {
@@ -286,7 +289,17 @@ impl BoxviApp {
         self.state().apply(page, append);
         String::new()
     }
-    pub fn should_refresh(&self, foreground: bool, transfers_visible: bool) -> bool {
+    pub fn refresh_view(&self, tab: i32, feed: String) -> String {
+        match (tab, feed.as_str()) {
+            (0, _) | (1, "Transfers") => self.refresh(false),
+            (1, "RSS") => self.fetch("feeds".into()),
+            (1, "Cloud") => self.fetch("cloud".into()),
+            (2, _) => self.fetch("account".into()),
+            _ => String::new(),
+        }
+    }
+    pub fn should_refresh(&self, foreground: bool, tab: i32, feed: String, modal: bool) -> bool {
+        let transfers_visible = !modal && tab == 1 && feed == "Transfers";
         let s = &self.state().screen;
         foreground && transfers_visible && s.connected && s.playing.is_none() && s.total <= 50
     }
@@ -630,7 +643,10 @@ mod tests {
             },
             false,
         );
-        assert!(app.should_refresh(true, true) && !app.should_refresh(false, true));
+        assert!(
+            app.should_refresh(true, 1, "Transfers".into(), false)
+                && !app.should_refresh(false, 1, "Transfers".into(), false)
+        );
         assert_eq!(
             app.rows("harBor".into(), "Movies".into(), "Ready".into())
                 .len(),
@@ -650,7 +666,7 @@ mod tests {
             true,
         );
         assert_eq!(app.snapshot().total, 52);
-        assert!(!app.should_refresh(true, true));
+        assert!(!app.should_refresh(true, 1, "Transfers".into(), false));
     }
     struct Sink(bool);
     impl FileDestination for Sink {
@@ -678,4 +694,54 @@ mod tests {
         app.save(Box::new(Sink(true)));
         assert!(app.snapshot().saving.is_none());
     }
+}
+
+#[uniffi::export]
+pub fn suggested_name(name: String) -> String {
+    let base: String = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    match base.trim() {
+        "" | "." | ".." => "File".into(),
+        other => other.into(),
+    }
+}
+#[uniffi::export]
+pub fn amount(bytes: i64) -> String {
+    let n = bytes.max(0) as f64;
+    if n >= 1e9 {
+        format!("{:.1} GB", n / 1e9)
+    } else {
+        format!("{:.1} MB", n / 1e6)
+    }
+}
+#[uniffi::export]
+pub fn minutes_left(at: i32, duration: i32) -> i32 {
+    ((i64::from(duration.max(0)) - i64::from(at.max(0))).max(0) + 59999).div_euclid(60000) as i32
+}
+#[uniffi::export]
+pub fn progress_percent(at: i64, duration: i64) -> i32 {
+    if duration <= 0 {
+        return 0;
+    }
+    (100 * i128::from(at.clamp(0, duration)) / i128::from(duration)) as i32
+}
+#[test]
+fn device_and_feed_contracts() {
+    assert_eq!(lines(&json!({"name":"One"}), "feeds")[0].title, "One");
+    assert_eq!(lines(&json!([{"name":"Two"}]), "feeds")[0].title, "Two");
+    assert!(lines(&Value::Null, "feeds").is_empty());
+    assert_eq!(suggested_name(r"dir/subdir\clip.mkv".into()), "clip.mkv");
+    assert_eq!(suggested_name("..".into()), "File");
+    assert_eq!(progress_percent(1, 0), 0);
+    assert_eq!(progress_percent(120, 100), 100);
+    assert_eq!(progress_percent(i64::MAX, i64::MAX), 100);
+    assert_eq!(progress_percent(3_100_000_000, 8_400_000_000), 36);
+    assert_eq!(minutes_left(12000, 72001), 2);
+    assert_eq!(amount(1500000000), "1.5 GB");
 }
