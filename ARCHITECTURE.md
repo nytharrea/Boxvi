@@ -23,11 +23,12 @@ flowchart TD
 | Location | Responsibility |
 | --- | --- |
 | `core/domain/src/lib.rs` | Pure classification, episode metadata, supported extensions and allowed transfer actions |
+| `core/src/presentation.rs` | Menu choices, settings sections, file selection, playback resume policy, entry labels, display persistence fields and normalized poster geometry |
 | `core/src/flow.rs` | Typed UI events, navigation, search and filter state, display preference defaults, one-shot file selection, playback events, refresh scheduling and command completion |
 | `core/src/runtime.rs` | Session, library, filters, aggregate progress, commands, cache, basket, playback history, download cancellation, byte limits and refresh eligibility |
 | `core/src/lib.rs` and `services.rs` | UniFFI scaffolding, HTTPS, TorBox API routes, library parsing, file stream, poster lookup and GitHub release discovery |
 | `core/src/settings.json` and `settings.rs` | 62 field definitions, display models, secret masking, input validation and coupled settings |
-| `core/src/updater.rs` | Update state machine, permission decisions, release selection, size and SHA-256 checks, package, version and signer policy |
+| `core/src/updater.rs` | Update state machine, APK staging and cleanup, permission decisions, release selection, size and SHA-256 checks, package, version and signer policy |
 | `common/kotlin/State.kt` | Lifecycle, dispatching blocking calls off the UI thread, displaying Rust snapshots and adapting Android SharedPreferences |
 | `Vault.kt`, `AndroidDestination.kt` | Keystore encryption, key storage and Android document writes requested by Rust |
 | `Updates.kt` | Android cache path, OS package and signing information, permission prompt and installer intent |
@@ -46,7 +47,7 @@ The Rust `UpdateFlow` keeps a candidate in memory. It requests a permission prom
 1. Rust reserves a pending file and suggests a name. Compose passes the result of the Android document picker back once, including cancellation.
 2. Rust accepts one active transfer, gets a fresh TorBox link and reads bounded buffers.
 3. The Android adapter writes each buffer to the provider for the chosen URI. Rust counts delivered bytes, checks cancellation and verifies the expected length when supplied.
-4. After a successful close, Rust removes that item from the basket. The UI displays progress and the outcome.
+4. After a successful close, Rust removes that item from the basket. Rust reports progress through FileDestination after writes, at most every 250 ms plus a final successful close notification. Android displays the byte count without polling.
 
 The transfer is foreground-only. There is no resumable chunk store, UIDT job or HTTP/3 path yet. A blocking read can delay a stop request. An incomplete file may remain after cancellation. Session history and basket data live in memory. Only optional account keys and display preferences persist. The platform player uses Android VideoView. No claim of full TorBox endpoint coverage is made.
 
@@ -61,4 +62,4 @@ Run `cargo test --manifest-path core/Cargo.toml --workspace --locked` and `pytho
 
 Rust chooses the refresh operation for the current view, groups and searches settings, formats transfer sizes, prepares save names and computes playback progress. The Rust client also owns paging, request encoding, account state, the basket, transfer cancellation and release verification. See [TorBox API coverage](docs/TORBOX-API.md).
 
-The shared Material 3 Expressive UI renders Rust snapshots. Kotlin connects Compose gestures, D-pad and Menu events, window and lifecycle callbacks, Android Keystore, the document picker, the platform player, package installation and launcher aliases. Android stores display choices locally. The application never needs a TorBox credential during a build.
+The shared Material 3 Expressive UI renders Rust snapshots. Kotlin connects Compose gestures, D-pad and Menu events, window and lifecycle callbacks, Android Keystore, the document picker, the platform player, package installation and launcher aliases. Rust chooses which display fields to persist and reads existing preferences. Android stores the resulting values locally and reports the launcher icon from PackageManager. Compose draws the gradients, stars, ridges and trees from the Rust poster layout. The cover geometry can change when upgrading. No image file or poster cache migration is required. The application never needs a TorBox credential during a build.

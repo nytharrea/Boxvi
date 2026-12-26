@@ -1,5 +1,6 @@
 //! App navigation, work admission and completion. Android schedules blocking work
 //! on an I/O dispatcher. Never hold the flow lock across I/O or platform callbacks.
+use crate::presentation::*;
 use crate::{BoxviApp, Entry, Media};
 use std::{collections::HashMap, sync::MutexGuard};
 
@@ -22,7 +23,7 @@ pub struct Display {
 impl Default for Display {
     fn default() -> Self {
         Self {
-            theme: "Midnight".into(),
+            theme: THEMES[0].into(),
             grid: true,
             cinema: true,
             auto: false,
@@ -32,7 +33,7 @@ impl Default for Display {
 }
 impl Display {
     fn theme(&mut self, name: String) {
-        if matches!(name.as_str(), "Midnight" | "AMOLED" | "Light") {
+        if THEMES.contains(&name.as_str()) {
             self.theme = name;
         }
     }
@@ -41,6 +42,14 @@ impl Display {
 #[derive(Clone, uniffi::Record, Default)]
 pub struct ViewState {
     pub display: Display,
+    pub source: String,
+    pub input_label: String,
+    pub can_save: bool,
+    pub can_disconnect: bool,
+    pub show_history: bool,
+    pub search_label: String,
+    pub can_add: bool,
+    pub protect_credentials: bool,
     pub tab: i32,
     pub settings_tab: String,
     pub activity_tab: String,
@@ -63,11 +72,12 @@ pub struct ViewState {
 impl ViewState {
     fn initial() -> Self {
         Self {
-            settings_tab: "TorBox".into(),
-            activity_tab: "Transfers".into(),
-            category: "All".into(),
-            sort: "Recent".into(),
-            active: "All".into(),
+            source: SOURCES[0].into(),
+            settings_tab: SETTINGS[0].into(),
+            activity_tab: FEEDS[0].into(),
+            category: CATEGORIES[0].into(),
+            sort: SORTS[0].into(),
+            active: FILTERS[0].into(),
             ..Self::default()
         }
     }
@@ -164,8 +174,10 @@ pub enum UiEvent {
     Open {
         entry: Entry,
     },
+    SelectSource {
+        name: String,
+    },
     Add {
-        source: String,
         link: String,
     },
     Control {
@@ -228,7 +240,7 @@ impl BoxviApp {
         match event {
             Notice { text } => v.message = text,
             Connect { key, remember } if !connected => return Some(Job::Connect(key, remember)),
-            Disconnect => return Some(Job::Disconnect),
+            Disconnect if !screen.saving => return Some(Job::Disconnect),
             _ if !connected => {}
             Theme { name } => v.display.theme(name),
             Grid { enabled } => v.display.grid = enabled,
@@ -257,12 +269,13 @@ impl BoxviApp {
                     _ => name,
                 };
                 match v.sheet.as_str() {
+                    "Add to TorBox" => v.source = SOURCES[0].into(),
                     "Notifications" => return Some(Job::Fetch("news")),
                     "Account" | "TorBox" => return Some(Job::Fetch("account")),
                     _ => {}
                 }
             }
-            Navigate { index } if (0..=2).contains(&index) && !v.busy => {
+            Navigate { index } if (0..TABS.len() as i32).contains(&index) && !v.busy => {
                 v.navigate(index);
                 if index == 2 && !screen.settings_loaded {
                     return Some(Job::Fetch("account"));
@@ -292,20 +305,20 @@ impl BoxviApp {
                     return Some(Job::Fetch("account"));
                 }
             }
-            SettingsTab { name } => v.settings_tab = name,
-            Category { name } => v.category = name,
-            Sort { name } => {
+            SettingsTab { name } if SETTINGS.contains(&name.as_str()) => v.settings_tab = name,
+            Category { name } if CATEGORIES.contains(&name.as_str()) => v.category = name,
+            Sort { name } if SORTS.contains(&name.as_str()) => {
                 v.sort = name;
                 v.sheet.clear()
             }
-            Filter { name } => v.active = name,
+            Filter { name } if FILTERS.contains(&name.as_str()) => v.active = name,
             ClearFilters => {
                 v.query.clear();
-                v.category = "All".into();
-                v.sort = "Recent".into();
+                v.category = CATEGORIES[0].into();
+                v.sort = SORTS[0].into();
                 v.sheet.clear()
             }
-            Feed { name } if !v.busy => {
+            Feed { name } if !v.busy && FEEDS.contains(&name.as_str()) => {
                 v.activity_tab = name;
                 if matches!(v.activity_tab.as_str(), "Cloud" | "RSS") {
                     return Some(Job::Refresh(1, v.activity_tab.clone()));
@@ -340,7 +353,14 @@ impl BoxviApp {
                 v.sheet = "Files".into();
                 return Some(Job::Open(entry));
             }
-            Add { source, link } => return Some(Job::Add(source, link)),
+            SelectSource { name }
+                if v.sheet == "Add to TorBox" && SOURCES.contains(&name.as_str()) =>
+            {
+                v.source = name
+            }
+            Add { link } if v.sheet == "Add to TorBox" && !link.trim().is_empty() => {
+                return Some(Job::Add(v.source.clone(), link.trim().into()))
+            }
             Control { entry } => return Some(Job::Control(entry)),
             Play { media } => return Some(Job::Play(media)),
             _ => {}
@@ -372,7 +392,31 @@ impl BoxviApp {
     }
     pub fn view(&self) -> ViewState {
         let mut v = self.flow().view.clone();
-        let connected = self.flow_context().connected;
+        let ctx = self.flow_context();
+        let connected = ctx.connected;
+        v.input_label = match v.source.as_str() {
+            "Web" => "Web address",
+            "Usenet" => "NZB link",
+            _ => "Magnet link",
+        }
+        .into();
+        v.can_disconnect = !ctx.saving && !v.busy;
+        v.can_save = connected && v.can_disconnect;
+        v.show_history = connected && v.display.cinema && v.query.trim().is_empty();
+        v.can_add = connected && v.tab == 0;
+        v.search_label = match (connected, v.tab) {
+            (true, 0) => "Search loaded files",
+            (true, 2) => "Search settings",
+            _ => "",
+        }
+        .into();
+        v.protect_credentials = !connected
+            || matches!(v.sheet.as_str(), "Player & media" | "Add to TorBox")
+            || v.sheet.strip_prefix("field/").is_some_and(|key| {
+                crate::setting_fields()
+                    .iter()
+                    .any(|f| f.secret && f.key == key)
+            });
         // Opening a sheet must not replace the pull-to-refresh composable and
         // lose its scroll position. The reducer blocks refresh while a sheet is open.
         v.can_refresh = connected && v.refresh_target();
@@ -495,9 +539,6 @@ impl BoxviApp {
         }
         flow.view.transfers("Device");
         true
-    }
-    pub fn progress_interval(&self) -> i64 {
-        250
     }
     pub fn player_event(&self, uid: String, event: PlayerEvent, at: i32, total: i32) {
         let Some(play) = self.current_playback().filter(|p| p.media.uid == uid) else {

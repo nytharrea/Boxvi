@@ -35,19 +35,19 @@ import kotlinx.coroutines.*
 }
 @Composable fun Settings(m:LibraryModel,p:Prefs){
     val term=m.query.trim()
-    val root=m.section.isEmpty()
+    val page=remember(m.section,term,m.settingsTab){
+        uniffi.boxvi.settingsPage(m.section,term,m.settingsTab)
+    }
+    val root=page.root
     val account=m.account
     val prefs=account?.settings
     val tv=LocalContext.current.packageName.endsWith(".tv")
-    val groups=remember{uniffi.boxvi.settingGroups()}
-    val device=remember(term){uniffi.boxvi.deviceMenu(term)}
-    val results=remember(m.section,term){
-        if(root && term.isBlank())emptyList() else uniffi.boxvi.findFields(m.section,term)
-    }
+    val device=page.devices
+    val results=page.results
     val scroll=rememberLazyListState()
     LaunchedEffect(m.settingsTab,m.section,term){scroll.scrollToItem(0)}
     LazyColumn(Modifier.widthIn(max=760.dp).fillMaxSize(),state=scroll,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
-        if(root && term.isBlank()){
+        if(page.overview){
             item{
                 Row(Modifier.fillMaxWidth().clip(round(26)).background(panelBrush(Color(0xff0d415b),Color(0xff192735)))
                     .clickable{m.panel("Account")}.padding(17.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
@@ -59,8 +59,8 @@ import kotlinx.coroutines.*
                     Label("›",color=Color.White,size=20)
                 }
             }
-            item{Choices(listOf("TorBox","Device"),m.settingsTab){m.send(UiEvent.SettingsTab(it))}}
-            if(m.settingsTab=="TorBox")items(groups){g->
+            item{Choices(m.menu.settings,m.settingsTab){m.send(UiEvent.SettingsTab(it))}}
+            items(page.groups){g->
                 Info(R.drawable.ic_controls,g.panel,g.description){
                     m.send(UiEvent.Section(g.panel))
                 }
@@ -72,7 +72,7 @@ import kotlinx.coroutines.*
                 Title(m.section)
             }}
         }
-        if(!root || term.isNotBlank()){
+        if(!page.overview){
             if(prefs==null)item{Info(R.drawable.ic_user,"Load account settings","Get your current preferences from TorBox"){m.send(UiEvent.Account)}}
             else items(results){field->
                 val value=prefs[field.key]?.summary.orEmpty()
@@ -80,7 +80,7 @@ import kotlinx.coroutines.*
             }
             if(results.isEmpty() && (!root || device.isEmpty()))item{Label("No matching settings")}
         }
-        if(root && (m.settingsTab=="Device" || term.isNotBlank())){
+        if(page.showDevice){
             if(tv && term.isBlank())item{
                 Info(R.drawable.ic_stack,"Refresh library","Press Menu on your remote to refresh the current screen."){
                     m.send(UiEvent.RefreshLibrary)

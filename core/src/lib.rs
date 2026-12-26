@@ -2,7 +2,9 @@
 use serde_json::Value;
 use std::{io::Read, time::Duration};
 mod flow;
+mod presentation;
 pub use flow::*;
+pub use presentation::*;
 mod runtime;
 mod services;
 mod settings;
@@ -31,6 +33,7 @@ pub struct Entry {
     pub category: String,
     pub quality: String,
     pub operation: String,
+    pub labels: EntryLabels,
 }
 
 #[derive(uniffi::Record, Debug, Clone, Default)]
@@ -115,6 +118,7 @@ fn parse(body: &str) -> Page {
             entry.category = meta.category;
             entry.quality = meta.quality;
             entry.operation = boxvi_domain::control(&entry.source, &entry.status).into();
+            entry.labels = EntryLabels::from_entry(&entry);
             Some(entry)
         })
         .collect::<Vec<_>>();

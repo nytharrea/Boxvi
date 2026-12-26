@@ -137,6 +137,7 @@ fn lines(data: &Value, kind: &str) -> Vec<Line> {
 pub trait FileDestination: Send + Sync {
     fn write(&self, bytes: Vec<u8>) -> bool;
     fn finish(&self) -> bool;
+    fn progress(&self, bytes: i64);
 }
 #[uniffi::export(callback_interface)]
 pub trait SecureStorage: Send + Sync {
@@ -195,6 +196,7 @@ impl BoxviApp {
         const FAILED: &str =
             "Couldn’t finish saving. Check free space and remove any incomplete file.";
         let mut count = 0;
+        let mut last = std::time::Instant::now();
         loop {
             if self.stop.load(Ordering::Acquire) {
                 return Err("Stopped. Remove the incomplete file before retrying.");
@@ -211,10 +213,15 @@ impl BoxviApp {
                 return Err(FAILED);
             }
             self.written.store(count, Ordering::Release);
+            if last.elapsed() >= std::time::Duration::from_millis(250) {
+                dest.progress(count);
+                last = std::time::Instant::now();
+            }
         }
         if count == 0 || (f.bytes > 0 && count != f.bytes) || !dest.finish() {
             return Err(FAILED);
         }
+        dest.progress(count);
         Ok(())
     }
 }
@@ -500,7 +507,7 @@ impl BoxviApp {
         let list = &mut s.watched;
         list.retain(|w| w.media.uid != media.uid);
 
-        if at > 0 && total.saturating_sub(at) > 3000 {
+        if total > 0 && crate::playback_start(at, total).is_some() {
             list.insert(
                 0,
                 Watching {
@@ -627,6 +634,38 @@ mod tests {
         let restored = app();
         restored.restore_display([("theme".into(), a.view().display.theme)].into(), false);
         assert_eq!(restored.view().display.theme, "AMOLED");
+    }
+    #[test]
+    fn menu_and_source_policy() {
+        let a = app();
+        assert!(a.view().protect_credentials);
+        a.state().screen.connected = true;
+        assert!(!a.view().protect_credentials);
+        a.dispatch(Category {
+            name: "unknown".into(),
+        });
+        a.dispatch(Feed {
+            name: "invalid".into(),
+        });
+        assert_eq!(a.view().category, "All");
+        assert_eq!(a.view().activity_tab, "Transfers");
+        a.dispatch(Panel {
+            name: "Add to TorBox".into(),
+        });
+        assert!(a.view().protect_credentials);
+        a.dispatch(SelectSource { name: "Web".into() });
+        assert_eq!(a.view().input_label, "Web address");
+        assert!(!a.dispatch(Add { link: " ".into() }));
+        a.dispatch(Panel {
+            name: String::new(),
+        });
+        a.dispatch(Panel {
+            name: "Add to TorBox".into(),
+        });
+        assert_eq!(a.view().source, "Torrent");
+        let saved = crate::display_values(a.view().display);
+        assert_eq!(saved.len(), 4);
+        assert!(!saved.contains_key("cloud"));
     }
     #[test]
     fn navigation_and_preferences() {
@@ -760,6 +799,14 @@ mod tests {
         assert!(app.state().art.is_empty());
     }
     #[test]
+    fn file_selection_matches_identity_and_hides_stale_rows() {
+        let rows =
+            crate::file_choices(vec![file(1), file(2)], vec![file(2)], "Files".into(), false);
+        assert!(!rows[0].selected && rows[1].selected);
+        assert!(crate::file_choices(vec![file(1)], vec![], "Files".into(), true).is_empty());
+        assert!(crate::file_choices(vec![], vec![file(2)], "Basket".into(), true)[0].selected);
+    }
+    #[test]
     fn history_and_basket() {
         let app = app();
         for n in 0..15 {
@@ -825,6 +872,9 @@ mod tests {
     }
     struct Sink(bool);
     impl FileDestination for Sink {
+        fn progress(&self, bytes: i64) {
+            assert_eq!(bytes, 3)
+        }
         fn write(&self, _: Vec<u8>) -> bool {
             self.0
         }

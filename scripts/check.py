@@ -27,6 +27,10 @@ def verify(apk, package, version, code):
         if not any(item.filename.startswith("res/") and item.file_size == len(license_text)
                    and z.read(item) == license_text for item in z.infolist()):
             raise ValueError("The APK must include the GPL text")
+        policy = Path("PRIVACY.md").read_bytes()
+        if not policy or not any(item.filename.startswith("res/") and item.file_size == len(policy)
+                                 and z.read(item) == policy for item in z.infolist()):
+            raise ValueError("Missing or outdated privacy policy in APK")
         libs = [x for x in z.infolist() if x.filename.endswith(".so")]
         for abi in ("arm64-v8a","armeabi-v7a","x86_64"):
             for name in ("boxvi","jnidispatch"):

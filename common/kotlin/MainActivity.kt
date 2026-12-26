@@ -87,11 +87,6 @@ class MainActivity:ComponentActivity(){
 @Composable fun Brand(cloud:Boolean,size:Int=35){
     Image(painterResource(if(cloud)R.drawable.cloud else R.drawable.boxvi),"Boxvi",Modifier.size(size.dp).background(Color(0xff030e31),CircleShape))
 }
-// Keep credential entry protected, including modal windows with a separate Android window.
-internal fun protectCredentials(connected:Boolean,sheet:String):Boolean =
-    !connected || sheet=="Player & media" || sheet=="Add to TorBox" ||
-        (sheet.startsWith("field/") && fields.any{it.secret && sheet=="field/${it.key}"})
-
 internal fun boxviColors(theme:String):ColorScheme {
     if(theme=="Light") return lightColorScheme(background=Color(0xfff2f5fb),surface=Color.White,surfaceVariant=Color(0xffe4ebf5),
         secondary=Color(0xff223b54),onSecondary=Color.White,primary=Color(0xff006f73),onSurfaceVariant=Color(0xff526478))
@@ -122,7 +117,7 @@ internal fun boxviColors(theme:String):ColorScheme {
     val ctx=LocalContext.current
     val prefs=m.view.display
     val scheme=remember(prefs.theme){boxviColors(prefs.theme)}
-    val protected=protectCredentials(m.connected,m.sheet)
+    val protected=m.view.protectCredentials
     val window=androidx.activity.compose.LocalActivity.current?.window
     LaunchedEffect(window,protected){
         if(protected) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -159,7 +154,7 @@ internal fun boxviColors(theme:String):ColorScheme {
                 if(m.connected && m.searching){
                     val focus=remember{FocusRequester()}
                     OutlinedTextField(m.query,{m.send(UiEvent.Query(it))},Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp).focusRequester(focus),
-                        placeholder={Text(if(m.tab==2)"Search settings" else "Search loaded files")},singleLine=true,shape=round(28),
+                        placeholder={Text(m.view.searchLabel)},singleLine=true,shape=round(28),
                         leadingIcon={Glyph(R.drawable.ic_search)},trailingIcon={IconButton({m.send(UiEvent.Search(false))}){Glyph(R.drawable.ic_close,"Close search")}})
                     LaunchedEffect(focus){focus.requestFocus()}
                 }else if(m.connected){
@@ -172,7 +167,7 @@ internal fun boxviColors(theme:String):ColorScheme {
                         BadgedBox(badge={if(m.basket.isNotEmpty())Badge{Text(m.basket.size.toString())}}){
                             Action(R.drawable.ic_basket,"Basket"){m.panel("Basket")}
                         }
-                        if(m.tab!=1)Action(R.drawable.ic_search,if(m.tab==2)"Search settings" else "Search files"){m.send(UiEvent.Search(true))}
+                        if(m.view.searchLabel.isNotEmpty())Action(R.drawable.ic_search,m.view.searchLabel){m.send(UiEvent.Search(true))}
                         Action(R.drawable.ic_bell,"Notifications"){m.panel("Notifications")}
                     }
                 }
@@ -197,12 +192,12 @@ internal fun boxviColors(theme:String):ColorScheme {
                             ){content()}
                         }
                     }
-                    if(m.connected&&m.tab==0) FloatingActionButton({m.panel("Add to TorBox")},Modifier.align(Alignment.BottomEnd).padding(18.dp),containerColor=Color(0xff36c5c8),contentColor=Color(0xff042731),shape=round(23)){
+                    if(m.view.canAdd) FloatingActionButton({m.panel("Add to TorBox")},Modifier.align(Alignment.BottomEnd).padding(18.dp),containerColor=Color(0xff36c5c8),contentColor=Color(0xff042731),shape=round(23)){
                         Glyph(R.drawable.ic_add,"Add to TorBox",27,Color(0xff042731))
                     }
                 }
                 if(m.connected) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp).clip(round(30)).background(colors.surface).padding(5.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    listOf("Library","Activity","Settings").forEachIndexed {i,t->
+                    m.menu.tabs.forEachIndexed {i,t->
                         val fg=if(m.tab==i)colors.onSecondary else colors.onSurface
                         Row(Modifier.weight(1f).heightIn(min=46.dp).clip(round(if(i==1)10 else 24)).background(if(m.tab==i)colors.secondary else chip)
                             .clickable{m.send(UiEvent.Navigate(i))}.padding(horizontal=3.dp),

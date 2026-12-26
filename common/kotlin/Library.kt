@@ -27,7 +27,6 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.layout.ContentScale
-import kotlin.random.Random
 
 @Composable fun Cover(m:LibraryModel,e:Entry,mod:Modifier,compact:Boolean=false) {
     val posters=m.screen.posters
@@ -38,27 +37,28 @@ import kotlin.random.Random
             if(b.isNotEmpty()) value=withContext(Dispatchers.Default){BitmapFactory.decodeByteArray(b,0,b.size)?.asImageBitmap()}
         }
     }
-    val seed=e.title.hashCode().and(Int.MAX_VALUE)
+    val art=remember(e.title){uniffi.boxvi.posterLayout(e.title)}
     val palette=listOf(
         listOf(0xff8d331e,0xffffa144,0xff521d25,0xff2b1018),
         listOf(0xff073551,0xff63d6de,0xff17516b,0xff082232),
         listOf(0xff282449,0xffe0b1cf,0xff7e476f,0xff27193b),
         listOf(0xff125872,0xff93f1c3,0xff236358,0xff0a2930),
         listOf(0xff211c43,0xff636da3,0xff25284d,0xff10152c)
-    )[seed%5].map{Color(it)}
+    )[art.palette].map{Color(it)}
     Box(mod.background(palette[0])){
         val image=photo
         if(image!=null)Image(image,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         else {
             Canvas(Modifier.fillMaxSize()){
                 val w=size.width;val h=size.height
-                val rand=Random(seed)
                 drawRect(Brush.verticalGradient(listOf(palette[0],palette[1],palette[2])))
-                val sun=Offset(w*(.32f+rand.nextFloat()*.36f),h*.34f)
+                val sun=Offset(w*art.sunX,h*.34f)
                 drawCircle(Brush.radialGradient(listOf(Color(0xffffefbe),Color.Transparent),sun,w*.46f),w*.46f,sun)
-                drawCircle(Color(0xffffefcc),w*(.12f+rand.nextFloat()*.09f),sun)
-                repeat(68){drawCircle(Color.White.copy(alpha=rand.nextFloat()*.65f),w*.0026f,Offset(rand.nextFloat()*w,rand.nextFloat()*h*.5f))}
-                if(seed%5==4){
+                drawCircle(Color(0xffffefcc),w*art.radius,sun)
+                for(i in art.stars.indices step 3){
+                    drawCircle(Color.White.copy(alpha=art.stars[i+2]),w*.0026f,Offset(art.stars[i]*w,art.stars[i+1]*h))
+                }
+                if(art.palette==4){
                     drawCircle(palette[3],w*.235f,sun)
                     for(i in 0..7)drawLine(Color(0xfff8dba1).copy(alpha=.8f-i*.07f),Offset(0f,sun.y+w*.14f+i*w*.008f),Offset(w,sun.y-w*.18f+i*w*.008f),w*.006f)
                 }
@@ -67,17 +67,16 @@ import kotlin.random.Random
                         moveTo(0f,h)
                         for(i in 0..60){
                             val x=i/60f
-                            val peak=kotlin.math.abs(kotlin.math.sin((x*5+layer*2+seed%9).toDouble())).toFloat()
-                            lineTo(w*x,h*(.53f+layer*.085f-peak*.14f+rand.nextFloat()*.04f))
+                            lineTo(w*x,h*art.ridges[layer*61+i])
                         }
                         lineTo(w,h);close()
                     }
                     drawPath(path,if(layer<2)palette[2].copy(alpha=.58f+layer*.24f)else palette[3].copy(alpha=if(layer==2).78f else 1f))
                 }
-                repeat(90){
-                    val x=rand.nextFloat()*w
-                    val y=h*(.77f-.14f*kotlin.math.abs(x/w-.5f))
-                    val t=h*rand.nextFloat()*.16f
+                for(i in art.trees.indices step 3){
+                    val x=art.trees[i]*w
+                    val y=art.trees[i+1]*h
+                    val t=art.trees[i+2]*h
                     drawPath(Path().apply{moveTo(x,y-t);lineTo(x-t*.16f,y);lineTo(x+t*.16f,y);close()},palette[3])
                 }
                 drawRect(Brush.verticalGradient(listOf(Color.Transparent,Color(0xcc060911)),startY=h*.56f))
@@ -112,11 +111,11 @@ import kotlin.random.Random
             Column(verticalArrangement=Arrangement.spacedBy(16.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        listOf("All","Movies","Series","Anime","Other").forEach{Pick(it,m.category==it){m.send(UiEvent.Category(it))}}
+                        m.menu.categories.forEach{Pick(it,m.category==it){m.send(UiEvent.Category(it))}}
                     }
                     Action(R.drawable.ic_controls,"Sort and filter"){m.panel("Sort & filter")}
                 }
-                if(history.isNotEmpty()&&m.query.isBlank()&&p.cinema){
+                if(history.isNotEmpty()&&m.view.showHistory){
                     Label("Continue watching",size=13,bold=true)
                     LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)){
                         items(history.size){idx->
@@ -143,14 +142,13 @@ import kotlin.random.Random
             Info(R.drawable.ic_stack,if(m.screen.total==0)"Your library is empty" else "No matches","Try a different filter or add a link.")}
         items(rows.size){idx->
             val e=rows[idx]
-            val ep=e.episode.ifEmpty{null}
-            val sub=listOfNotNull(ep?:e.added.take(4).ifEmpty{null},e.size,if(e.status=="Ready")null else "${e.percent}%").joinToString("  ·  ")
+            val sub=e.labels.subtitle
             if(grid)Column(Modifier.fillMaxWidth().clip(round(23)).background(tile).clickable{m.send(UiEvent.Open(e))}){
                 Cover(m,e,Modifier.fillMaxWidth().aspectRatio(.78f))
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                     Label(e.display,color=colors.onSurface,size=14,bold=true,lines=1)
                     Label(sub,size=11,lines=1)
-                    if(e.status!="Ready")Progress(e.percent)
+                    if(e.labels.showProgress)Progress(e.percent)
                 }
             } else FileRow(m,e)
         }
@@ -162,9 +160,9 @@ import kotlin.random.Random
         Cover(m,e,Modifier.size(55.dp,73.dp).clip(round(15)),true)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Label(e.display,color=colors.onSurface,size=14,bold=true)
-            Label("${e.source} · ${e.size}"+if(e.speed>0)" · ${amount(e.speed)}/s" else "")
-            if(e.status!="Ready") Progress(e.percent)
-            Label(e.status+if(e.status!="Ready")"  ${e.percent}%" else "",color=accent,size=11,bold=true)
+            Label(e.labels.info)
+            if(e.labels.showProgress) Progress(e.percent)
+            Label(e.labels.status,color=accent,size=11,bold=true)
         }
         Label("›",size=21)
     }
@@ -176,7 +174,7 @@ import kotlin.random.Random
 
     LazyColumn(Modifier.widthIn(max=760.dp).fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item{Title("Activity")}
-        item{Choices(listOf("Transfers","Cloud","RSS","Device"),m.activityTab){m.send(UiEvent.Feed(it))}}
+        item{Choices(m.menu.feeds,m.activityTab){m.send(UiEvent.Feed(it))}}
         when(m.activityTab){
             "Transfers"->{
                 item{
@@ -185,7 +183,7 @@ import kotlin.random.Random
                         Label("${amount(m.screen.speed)}/s   ·   ${m.screen.ready} ready",color=Color(0xffa6e8ea),size=14)
                     }
                 }
-                item{Choices(listOf("All","Active","Ready","Other"),m.active){m.send(UiEvent.Filter(it))}}
+                item{Choices(m.menu.filters,m.active){m.send(UiEvent.Filter(it))}}
                 items(data){FileRow(m,it)}
                 if(data.isEmpty())item{Label("No transfers here.")}
                 if(m.more)item{OutlinedButton({m.send(UiEvent.More)}){Text("Load more")}}

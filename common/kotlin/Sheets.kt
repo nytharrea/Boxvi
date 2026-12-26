@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,8 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
                 setOnErrorListener{_,_,_->report(PlayerEvent.ERROR);true}
                 setOnCompletionListener{report(PlayerEvent.COMPLETED)}
                 setOnPreparedListener{
-                    val resumeAt=play.resumeAt
-                    if(resumeAt>0)seekTo(resumeAt)
+                    uniffi.boxvi.playbackStart(play.resumeAt,duration)?.let{seekTo(it)}
                     start()
                 }
                 setVideoURI(Uri.parse(play.url))
@@ -71,15 +71,21 @@ import androidx.compose.ui.viewinterop.AndroidView
     val ctx=LocalContext.current
     val shot=m.sheet
     val paragraphs=remember(shot){
-        if(shot=="License")ctx.resources.openRawResource(R.raw.gpl).bufferedReader().use{it.readText()}.split("\n\n")
+        val document=when(shot){
+            "License"->R.raw.gpl
+            "Privacy Policy"->R.raw.privacy
+            else->null
+        }
+        if(document!=null)ctx.resources.openRawResource(document).bufferedReader().use{it.readText()}.split("\n\n")
         else emptyList()
     }
     val e=m.details
     val basket=m.sheet=="Basket"
-    val list=if(basket)m.basket.toList() else if(m.busy)emptyList() else m.files
+    val list=remember(m.files,m.basket,shot,m.busy){
+        uniffi.boxvi.fileChoices(m.files,m.basket,shot,m.busy)
+    }
     val posterKey=remember(shot){TextFieldState()}
     var input by remember(shot){mutableStateOf("")}
-    var source by remember{mutableStateOf("Torrent")}
     LazyColumn(Modifier.fillMaxWidth().imePadding(),contentPadding=PaddingValues(16.dp,0.dp,16.dp,34.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{Row(verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){Title(field?.label?:shot)}
@@ -95,44 +101,45 @@ import androidx.compose.ui.viewinterop.AndroidView
                             Cover(m,e,Modifier.size(83.dp,110.dp).clip(round(17)),true)
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
                                 Label(e.title,color=colors.onSurface,size=14,bold=true,lines=5)
-                                Label("${e.source} · ${e.size} · ${e.status}"+if(e.`protected`)" · Protected" else "")
-                                if(e.status!="Ready")Progress(e.percent)
+                                Label(e.labels.details)
+                                if(e.labels.showProgress)Progress(e.percent)
                             }
                         }
                     }
-                    if(e.operation.isNotEmpty())item{
+                    if(e.labels.action.isNotEmpty())item{
                         OutlinedButton({m.send(UiEvent.Control(e))},enabled=!m.busy){
-                            Text(when(e.operation){"pause"->"Pause transfer";"resume"->"Resume transfer";else->"Find more peers"})
+                            Text(e.labels.action)
                         }
                     }
                 }
                 if(list.isEmpty()&&!m.busy)item{Label(if(basket)"Choose files in your library to keep them here during this session." else "No files available yet.")}
                 if(list.isNotEmpty())item{Label("Save one file at a time. Keep Boxvi open until saving finishes.",lines=3)}
-                items(list){f->
-                    val chosen=m.basket.any{it.uid==f.uid}
+                items(list){choice->
+                    val f=choice.media
+                    val chosen=choice.selected
                     Column(Modifier.fillMaxWidth().background(chip,round(21)).padding(14.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                         Label(f.name,color=colors.onSurface,size=14,bold=true,lines=4)
                         Label(amount(f.bytes))
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             if(f.playable)Button({m.send(UiEvent.Play(f))},enabled=!m.busy){Text("Play")}
-                            OutlinedButton({save(f)},enabled=m.saving==null&&!m.busy){Text("Save")}
+                            OutlinedButton({save(f)},enabled=m.view.canSave){Text("Save")}
                             TextButton({m.send(UiEvent.Toggle(f))}){Text(if(chosen)"Remove" else "+ Basket")}
                         }
                     }
                 }
             }
             "Add to TorBox"->{
-                item{Choices(listOf("Torrent","Web","Usenet"),source){source=it}}
-                item{OutlinedTextField(input,{input=it},Modifier.fillMaxWidth(),label={Text(when(source){"Torrent"->"Magnet link";"Web"->"Web address";else->"NZB link"})},shape=round(16),maxLines=4)}
+                item{Choices(m.menu.sources,m.view.source){m.send(UiEvent.SelectSource(it))}}
+                item{OutlinedTextField(input,{input=it},Modifier.fillMaxWidth(),label={Text(m.view.inputLabel)},shape=round(16),maxLines=4)}
                 item{Label("This adds a transfer to your TorBox account. Your plan limits apply.",lines=3)}
-                item{Button({m.send(UiEvent.Add(source,input))},Modifier.fillMaxWidth(),enabled=input.isNotBlank()&&!m.busy){Text("Add transfer")}}
+                item{Button({m.send(UiEvent.Add(input))},Modifier.fillMaxWidth(),enabled=input.isNotBlank()&&!m.busy){Text("Add transfer")}}
             }
             "Sort & filter"->{
-                items(listOf("Recent","Name","Size","Ready")){s->Pick(if(s=="Ready")"Ready only" else s,m.sort==s,Modifier.fillMaxWidth()){m.send(UiEvent.Sort(s))}}
+                items(m.menu.sorts){s->Pick(if(s=="Ready")"Ready only" else s,m.sort==s,Modifier.fillMaxWidth()){m.send(UiEvent.Sort(s))}}
                 item{TextButton({m.send(UiEvent.ClearFilters)}){Text("Clear filters")}}
             }
             "Appearance"->{
-                item{Label("Color theme",bold=true);Spacer(Modifier.height(9.dp));Choices(listOf("Midnight","AMOLED","Light"),p.theme){m.send(UiEvent.Theme(it))}}
+                item{Label("Color theme",bold=true);Spacer(Modifier.height(9.dp));Choices(m.menu.themes,p.theme){m.send(UiEvent.Theme(it))}}
                 item{Label("App icon",bold=true)}
                 item{Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
                     listOf(false,true).forEach{v->
@@ -145,6 +152,14 @@ import androidx.compose.ui.viewinterop.AndroidView
                 }}
                 item{ToggleRow("Poster grid","Switch off for a compact list.",p.grid){m.send(UiEvent.Grid(it))}}
             }
+            "Privacy Policy"->items(paragraphs.drop(1)){paragraph->
+                var focused by remember{mutableStateOf(false)}
+                Text(paragraph.trim().removePrefix("## "),
+                    modifier=Modifier.fillMaxWidth().onFocusChanged{focused=it.isFocused}
+                        .background(if(focused)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                        .focusable().padding(8.dp),
+                    style=if(paragraph.startsWith("## "))MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium)
+            }
             "License"->{
                 item{Label("Boxvi · GNU GPL version 3 only",bold=true)}
                 item{Text("Copyright © Boxvi contributors. This software comes without warranty. You can share and change it under the terms below. Boxvi branding is covered separately.")}
@@ -155,10 +170,10 @@ import androidx.compose.ui.viewinterop.AndroidView
                 items(paragraphs){Text(it,style=MaterialTheme.typography.bodySmall)}
             }
             "Account"->{
-                item{Info(R.drawable.ic_user,m.account?.email.orEmpty().ifBlank{"TorBox account"},m.account?.expires.orEmpty().take(10).let{if(it=="")"Connected" else "Plan ends $it"})}
+                item{Info(R.drawable.ic_user,m.account?.email.orEmpty().ifBlank{"TorBox account"},uniffi.boxvi.planLabel(m.account?.expires.orEmpty()))}
                 item{Label("Signing out clears your keys, basket and viewing progress from this session.",lines=4)}
                 item{UpdateButton()}
-                item{OutlinedButton({m.send(UiEvent.Disconnect)},enabled=!m.busy&&m.saving==null){Text("Sign out")}}
+                item{OutlinedButton({m.send(UiEvent.Disconnect)},enabled=m.view.canDisconnect){Text("Sign out")}}
             }
             "Player & media"->{
                 item{ToggleRow("Continue watching","Show recently played files during this session.",p.cinema){m.send(UiEvent.Cinema(it))}}

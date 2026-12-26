@@ -14,6 +14,8 @@
 
 > **Boxvi is an independent hobby project.** It is not an official TorBox.app product. TorBox does not develop, sponsor or endorse Boxvi.
 
+[Privacy Policy](PRIVACY.md) · Read offline in **Settings → Device → Privacy Policy**.
+
 ### Phones & tablets
 
 <p align="center">
@@ -28,7 +30,7 @@
   <a href="docs/images/readme/mobile/settings.png"><img src="docs/images/readme/mobile/settings.png" alt="Android · TorBox account and settings categories" width="31%"></a>
 </p>
 
-### Android TV & Google TV
+### Android TV
 
 <p align="center">
   <a href="docs/images/readme/tv/connect.png"><img src="docs/images/readme/tv/connect.png" alt="Android TV · Connect with a TorBox API key" width="48%"></a>
@@ -51,13 +53,23 @@
 
 ## <img src="docs/images/readme/setup.png" width="26" alt="" align="middle"> Get started
 
-1. Open [**Releases**](https://github.com/nytharrea/Boxvi/releases) and expand **Assets**. Choose **Mobile.apk** for a phone or tablet, or **TV.apk** for Android TV or Google TV.
+1. Open [**Releases**](https://github.com/nytharrea/Boxvi/releases) and expand **Assets**. Choose **Mobile.apk** for a phone or tablet, or **TV.apk** for Android TV.
 2. Install the APK on a device running Android 8 or newer.
 3. Copy your API key from [TorBox settings](https://torbox.app/settings) and select **Connect to TorBox**. Leave **Remember me** off on shared devices.
 
-[Check the APKs](BUILD.md) · [GitHub attestations](https://github.com/nytharrea/Boxvi/attestations) · [SHA-256 checksums](https://github.com/nytharrea/Boxvi/releases/latest/download/SHA256SUMS)
+[Check the APKs](BUILD.md) · [GitHub attestations](https://github.com/nytharrea/Boxvi/attestations)
 
 You’ll need your own TorBox account. Boxvi comes without media. Only add files you have permission to access.
+
+### Signing certificate · SHA-256
+
+Both the Android and Android TV APKs use the same signing certificate. Compare the signer certificate fingerprint shown by your APK verifier with this value.
+
+```text
+5438d8279614b72cb452570e8132b8a690e50a2f172be9c99ffe72b3a7907024
+```
+
+Each APK also has its own file checksum in [SHA256SUMS](https://github.com/nytharrea/Boxvi/releases/latest/download/SHA256SUMS).
 
 ## <img src="docs/images/readme/explore.png" width="26" alt="" align="middle"> A tour of Boxvi
 
@@ -102,7 +114,7 @@ Open **Settings → TorBox account**. Select **Check for updates** to look for a
 <details>
 <summary><strong>What if playback or a download stops?</strong></summary>
 
-Playback depends on your device’s supported formats. Try saving the file and opening it with a compatible player. If a download stops, remove the partial copy before trying again.
+Boxvi uses Android VideoView. MKV playback and codec support depend on your device. Keep Boxvi open while saving. Interrupted downloads cannot resume. Search covers loaded items only. Watch history and the basket last for the current session. Try saving the file and opening it with a compatible player. If a download stops, remove the partial copy before trying again.
 
 </details>
 

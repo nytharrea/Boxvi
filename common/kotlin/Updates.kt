@@ -16,18 +16,15 @@ import uniffi.boxvi.UpdateFlow
 import uniffi.boxvi.UpdateAction
 
 private fun Context.fetchUpdate(update:UpdateFlow):Uri {
-    val folder=File(cacheDir,"updates").apply { mkdirs() }
-    val apk=File.createTempFile("release-", ".apk",folder)
-    try {
-        check(update.download(apk.absolutePath))
-        val pm=packageManager
-        val candidate=checkNotNull(pm.getPackageArchiveInfo(apk.path,PackageManager.GET_SIGNATURES))
-        val installed=pm.getPackageInfo(packageName,PackageManager.GET_SIGNATURES)
-        check(update.verify(candidate.packageName,installed.versionCode,candidate.versionCode,
-            candidate.versionName.orEmpty(),checkNotNull(installed.signatures).single().toByteArray(),
-            checkNotNull(candidate.signatures).single().toByteArray()))
-        return FileProvider.getUriForFile(this,"$packageName.updates",apk)
-    } catch(e:Exception){apk.delete();throw e}
+    val apk=File(checkNotNull(update.stage(cacheDir.absolutePath)))
+    val pm=packageManager
+    val candidate=checkNotNull(pm.getPackageArchiveInfo(apk.path,PackageManager.GET_SIGNATURES))
+    val installed=pm.getPackageInfo(packageName,PackageManager.GET_SIGNATURES)
+    check(update.verify(candidate.packageName,installed.versionCode,candidate.versionCode,
+        candidate.versionName.orEmpty(),checkNotNull(installed.signatures).single().toByteArray(),
+        checkNotNull(candidate.signatures).single().toByteArray()))
+    return FileProvider.getUriForFile(this,"$packageName.updates",apk)
+
 }
 
 @Composable fun UpdateButton(){

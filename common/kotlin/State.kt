@@ -28,6 +28,7 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     }
     @OptIn(ExperimentalCoroutinesApi::class)
     private val images = Dispatchers.IO.limitedParallelism(3)
+    val menu=uniffi.boxvi.appMenu()
     var screen by mutableStateOf(core.snapshot())
         private set
     var view by mutableStateOf(core.view())
@@ -63,8 +64,11 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
     private fun render() {
         val next=core.view()
         val p=next.display
-        if(p!=view.display)store.edit().putString("theme",p.theme).putBoolean("grid",p.grid)
-            .putBoolean("cinema",p.cinema).putBoolean("auto",p.auto).apply()
+        if(p!=view.display){
+            val editor=store.edit()
+            uniffi.boxvi.displayValues(p).forEach{(key,value)->editor.putString(key,value)}
+            editor.apply()
+        }
         view=next
         screen=core.snapshot()
         written=core.written()
@@ -96,16 +100,11 @@ class LibraryModel(app:Application): AndroidViewModel(app) {
         render()
         if(!accepted || uri==null)return
         viewModelScope.launch{
-            val interval=core.progressInterval()
-            val progress=launch{
-                while(isActive){delay(interval);written=core.written()}
-            }
             try{
                 withContext(Dispatchers.IO) {
-                    AndroidDestination(getApplication<Application>().contentResolver,uri).use{ core.save(it) }
+                    AndroidDestination(getApplication<Application>().contentResolver,uri){bytes->written=bytes}.use{ core.save(it) }
                 }
             }finally{
-                progress.cancel()
                 if(isActive)render()
             }
         }

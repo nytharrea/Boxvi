@@ -220,6 +220,7 @@ pub fn device_menu(query: String) -> Vec<MenuItem> {
         ("Player & media", "Movie posters and continue watching"),
         ("Device downloads", "Save location and transfer status"),
         ("Activity updates", "Automatic refresh"),
+        ("Privacy Policy", "How Boxvi handles your data"),
         ("License and source code", "Boxvi and the GNU GPL"),
     ]
     .into_iter()
@@ -238,6 +239,7 @@ fn menus() {
         device_menu(String::new()).last().unwrap().panel,
         "License and source code"
     );
+    assert_eq!(device_menu("privacy".into())[0].panel, "Privacy Policy");
     assert_eq!(device_menu("POSTERS".into())[0].panel, "Player & media");
     assert!(find_fields("WebDAV".into(), "Stremio".into()).is_empty());
 }

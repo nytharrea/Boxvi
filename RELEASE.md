@@ -1,24 +1,27 @@
-## ✨ Welcome to Boxvi
+## What's new in Boxvi 0.1.2
 
-- Browse your TorBox library in a poster grid or a compact list.
-- Open supported media and continue watching during the same session.
-- Add magnet, web and NZB links. Check transfer progress, cloud jobs and RSS feeds in Activity.
-- Choose a file to save on your device. Keep Boxvi open until it finishes.
-- Save your account on a personal device with Remember me. Sign out to remove it.
-- Check for updates under **Settings → TorBox account**.
-- Pull down to refresh on phones and tablets. On Android TV, press Menu on your remote.
-
-## 🎨 Make it yours
-
-After signing in, open **Settings → Device → Appearance** to change your app icon or choose Midnight, AMOLED or Light. AMOLED uses a true black background with dark gray cards.
-
-You can take screenshots of your library, transfers and playback. Sign-in, link entry and credential forms stay protected.
+- Read the [Privacy Policy](https://github.com/nytharrea/Boxvi/blob/main/PRIVACY.md) offline under Settings → Device → Privacy Policy.
+- Mobile and Android TV now share the same Rust rules for filters, transfer actions and settings.
+- Download progress follows the bytes saved to your device. Keep Boxvi open until saving finishes.
+- Opening the transfer form starts with Torrent. Select Web or Usenet to change the link type.
+- Videos with three seconds or less remaining start from the beginning when opened again.
+- Locally generated covers have refreshed scenery. Your files and saved preferences stay in place.
 
 ## 📥 Downloads
 
 | Device | File |
 |---|---|
 | Phones and tablets | Mobile APK |
-| Android TV and Google TV | TV APK |
+| Android TV | TV APK |
 
 Requires Android 8 or newer and a TorBox account. Playback depends on device support.
+
+### Signing certificate · SHA-256
+
+Both the Android and Android TV APKs use the same signing certificate. Compare the signer certificate fingerprint shown by your APK verifier with this value.
+
+```text
+5438d8279614b72cb452570e8132b8a690e50a2f172be9c99ffe72b3a7907024
+```
+
+The **SHA256SUMS** file in this release lists the individual file checksums.

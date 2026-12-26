@@ -142,9 +142,17 @@ enum Phase {
 }
 #[derive(Default)]
 struct UpdateState {
+    staged: Option<std::path::PathBuf>,
     pending: Option<Arc<Update>>,
     phase: Phase,
     status: &'static str,
+}
+impl Drop for UpdateState {
+    fn drop(&mut self) {
+        if let Some(path) = self.staged.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 impl UpdateState {
     fn finish(&mut self, status: &'static str) {
@@ -152,6 +160,9 @@ impl UpdateState {
         self.status = status;
     }
     fn fail(&mut self) {
+        if let Some(path) = self.staged.take() {
+            let _ = std::fs::remove_file(path);
+        }
         self.pending = None;
         self.finish("Couldn’t check or install this update. Try GitHub Releases.");
     }
@@ -222,7 +233,30 @@ impl UpdateFlow {
             s.checked(candidate, installed)
         }
     }
-    pub fn download(&self, path: String) -> bool {
+    pub fn stage(&self, cache: String) -> Option<String> {
+        if self.state().phase != Phase::Downloading {
+            return None;
+        }
+        let dir = std::path::Path::new(&cache).join("updates");
+        let make = || -> Option<String> {
+            std::fs::create_dir_all(&dir).ok()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            let path = dir.join(format!("release-{now}.apk"));
+            let file = path.to_str()?.to_owned();
+            std::fs::File::create_new(&path).ok()?;
+            self.state().staged = Some(path);
+            Some(file)
+        };
+        let Some(path) = make() else {
+            self.failed();
+            return None;
+        };
+        self.download(path.clone()).then_some(path)
+    }
+    fn download(&self, path: String) -> bool {
         let update = {
             let s = self.state();
             if s.phase != Phase::Downloading {
@@ -269,6 +303,7 @@ impl UpdateFlow {
     pub fn installer_opened(&self) {
         let mut s = self.state();
         if s.phase == Phase::Verified {
+            s.staged = None; // Android needs the URI after this flow closes.
             s.finish("Verified update. Follow the Android instructions.")
         }
     }
@@ -319,4 +354,24 @@ fn installation_requires_a_verified_download() {
     assert_eq!(flow.begin(true), UpdateAction::Check);
     flow.check("unrecognized".into(), 0);
     assert!(!flow.view().busy);
+}
+
+#[test]
+fn unsuccessful_updates_release_their_staging_files() {
+    // Exercise cleanup without any network request or real signing material.
+    let dir = std::env::temp_dir().join(format!("boxvi-stage-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("fixture.apk");
+    for fail in [true, false] {
+        std::fs::File::create_new(&file).unwrap();
+        let flow = UpdateFlow::new();
+        flow.state().staged = Some(file.clone());
+        if fail {
+            flow.failed();
+            assert!(!file.exists());
+        }
+        drop(flow);
+        assert!(!file.exists());
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
