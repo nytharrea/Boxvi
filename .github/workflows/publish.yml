@@ -1,14 +1,14 @@
-name: Boxvi • Plan release
-run-name: Boxvi • ${{ inputs.publish && 'Prepare signed release' || 'Plan build check' }} • ${{ github.ref_name }}
+name: Release
+run-name: Boxvi • ${{ inputs.publish && 'Release' || 'Preview' }}
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish a signed release (leave off for a build check)'
+        description: 'Publish release'
         type: boolean
         default: false
       stable:
-        description: 'Move from 0.x to the first stable release'
+        description: 'Start v1.0.0'
         type: boolean
         default: false
 permissions:
@@ -18,23 +18,25 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    name: Validate source and calculate Android version
+    name: Prepare
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Get code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up tools
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Check release inputs
+      - name: Check files
         run: node scripts/check-release.mjs
-      - name: Test and calculate version
+      - name: Choose version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,17 +49,28 @@ jobs:
           last=$(git tag --merged HEAD --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n '1p' || true)
           range=HEAD
           if [[ -n "$last" ]]; then
-            if ! gh release view "$last" --json isDraft -q '.isDraft' | grep -qx false; then
-              echo "Finish the pending release $last using Boxvi • Build and release." >&2
+            # The original v0.1.0 build failed before a release was created.
+            # Only that exact tag and commit may be skipped. Never move a tag.
+            draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -r --arg tag "$last" '.[] | select(.tag_name == $tag) | .draft')
+            if [[ -z "$draft" && "$last" == v0.1.0 &&
+                  "$(git rev-parse "$last^{commit}")" == e9ce7fc6fc3de6ffc083538c1a888ab5498ea932a8e9583d5eb52c1a8b8a3d9d ]]; then
+              echo 'Keeping the failed v0.1.0 tag unchanged.' >> "$GITHUB_STEP_SUMMARY"
+            elif [[ "$draft" != false ]]; then
+              echo "Finish $last in the Build workflow." >&2
               exit 1
             fi
             range="$last..HEAD"
           fi
           tag=$(git log "$range" --format='%B%x00' -- common core mobile tv | /tmp/version "$last" "$STABLE")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "### ${tag:-No user-facing changes}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$tag" ]]; then
+            printf '**Next version** · %s\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No new version needed.' >> "$GITHUB_STEP_SUMMARY"
+          fi
   dispatch:
-    name: Dispatch Mobile and TV workflow
+    name: Start
     needs: plan
     if: needs.plan.outputs.tag != '' || !inputs.publish
     runs-on: ubuntu-24.04
@@ -65,7 +78,7 @@ jobs:
       contents: write
       actions: write
     steps:
-      - name: Start checked revision
+      - name: Start build
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
@@ -81,4 +94,4 @@ jobs:
             ref=$TAG
           fi
           gh workflow run release.yml -R "$repo" --ref "$ref"
-          echo "[Open Android builds]($GITHUB_SERVER_URL/$repo/actions/workflows/release.yml)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[View builds]($GITHUB_SERVER_URL/$repo/actions/workflows/release.yml)" >> "$GITHUB_STEP_SUMMARY"

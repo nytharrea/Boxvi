@@ -10,7 +10,9 @@
 
 ## 🎨 Make it yours
 
-Choose Midnight, AMOLED or Light, pick your favorite app icon and adjust TorBox preferences.
+After signing in, open **Settings → Device → Appearance** to change your app icon or choose Midnight, AMOLED or Light. AMOLED uses a true black background with dark gray cards.
+
+You can take screenshots of your library, transfers and playback. Sign-in, link entry and credential forms stay protected.
 
 ## 📥 Downloads
 

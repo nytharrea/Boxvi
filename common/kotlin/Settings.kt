@@ -49,7 +49,7 @@ import kotlinx.coroutines.*
     LazyColumn(Modifier.widthIn(max=760.dp).fillMaxSize(),state=scroll,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
         if(root && term.isBlank()){
             item{
-                Row(Modifier.fillMaxWidth().clip(round(26)).background(Brush.horizontalGradient(listOf(Color(0xff0d415b),Color(0xff192735))))
+                Row(Modifier.fillMaxWidth().clip(round(26)).background(panelBrush(Color(0xff0d415b),Color(0xff192735)))
                     .clickable{m.panel("Account")}.padding(17.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
                     Brand(p.cloud,48)
                     Column(Modifier.weight(1f)){

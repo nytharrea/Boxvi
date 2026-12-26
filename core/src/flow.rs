@@ -227,6 +227,9 @@ impl BoxviApp {
         let connected = screen.connected;
         match event {
             Notice { text } => v.message = text,
+            Connect { key, remember } if !connected => return Some(Job::Connect(key, remember)),
+            Disconnect => return Some(Job::Disconnect),
+            _ if !connected => {}
             Theme { name } => v.display.theme(name),
             Grid { enabled } => v.display.grid = enabled,
             Cinema { enabled } => v.display.cinema = enabled,
@@ -242,7 +245,7 @@ impl BoxviApp {
                 return self.reduce(
                     v,
                     Panel {
-                        name: if connected { "Account" } else { "Appearance" }.into(),
+                        name: "Account".into(),
                     },
                     screen,
                 )
@@ -251,9 +254,7 @@ impl BoxviApp {
                 v.details = None;
                 v.sheet = match name.as_str() {
                     "License and source code" => "License".into(),
-                    "" | "Appearance" => name,
-                    _ if connected => name,
-                    _ => return None,
+                    _ => name,
                 };
                 match v.sheet.as_str() {
                     "Notifications" => return Some(Job::Fetch("news")),
@@ -261,9 +262,6 @@ impl BoxviApp {
                     _ => {}
                 }
             }
-            Connect { key, remember } if !connected => return Some(Job::Connect(key, remember)),
-            Disconnect => return Some(Job::Disconnect),
-            _ if !connected => {}
             Navigate { index } if (0..=2).contains(&index) && !v.busy => {
                 v.navigate(index);
                 if index == 2 && !screen.settings_loaded {

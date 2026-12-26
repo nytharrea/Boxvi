@@ -29,6 +29,7 @@ import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,7 +37,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 val colors @Composable get() = MaterialTheme.colorScheme
 val muted @Composable get() = colors.onSurfaceVariant
-val tile @Composable get() = colors.surface
+val tile @Composable get() = if(colors.surface==Color.Black) colors.surfaceContainerLow else colors.surface
 val chip @Composable get() = colors.surfaceVariant
 val accent @Composable get() = colors.primary
 fun round(n:Int)=RoundedCornerShape(n.dp)
@@ -86,17 +87,47 @@ class MainActivity:ComponentActivity(){
 @Composable fun Brand(cloud:Boolean,size:Int=35){
     Image(painterResource(if(cloud)R.drawable.cloud else R.drawable.boxvi),"Boxvi",Modifier.size(size.dp).background(Color(0xff030e31),CircleShape))
 }
+// Keep credential entry protected, including modal windows with a separate Android window.
+internal fun protectCredentials(connected:Boolean,sheet:String):Boolean =
+    !connected || sheet=="Player & media" || sheet=="Add to TorBox" ||
+        (sheet.startsWith("field/") && fields.any{it.secret && sheet=="field/${it.key}"})
+
+internal fun boxviColors(theme:String):ColorScheme {
+    if(theme=="Light") return lightColorScheme(background=Color(0xfff2f5fb),surface=Color.White,surfaceVariant=Color(0xffe4ebf5),
+        secondary=Color(0xff223b54),onSecondary=Color.White,primary=Color(0xff006f73),onSurfaceVariant=Color(0xff526478))
+    val midnight=darkColorScheme(primary=Color(0xff40d7cc),onPrimary=Color(0xff002521),
+        background=Color(0xff0b0e15),surface=Color(0xff141922),
+        surfaceVariant=Color(0xff202632),onSurface=Color(0xfff4f7fc),onBackground=Color(0xfff4f7fc),onSurfaceVariant=Color(0xff9fb1c9),
+        secondary=Color(0xffd8e1ee),onSecondary=Color(0xff101622))
+    if(theme!="AMOLED") return midnight
+    return midnight.copy(
+        background=Color.Black, surface=Color.Black, surfaceDim=Color.Black,
+        surfaceTint=Color.Transparent, surfaceBright=Color(0xff262626),
+        surfaceContainerLowest=Color.Black, surfaceContainerLow=Color(0xff0e0e0e),
+        surfaceContainer=Color(0xff141414), surfaceContainerHigh=Color(0xff1b1b1b),
+        surfaceContainerHighest=Color(0xff242424), surfaceVariant=Color(0xff1c1c1c),
+        onBackground=Color.White, onSurface=Color.White, onSurfaceVariant=Color(0xffbcbcbc),
+        outline=Color(0xff858585), outlineVariant=Color(0xff3c3c3c)
+    )
+}
+
+@Composable internal fun panelBrush(start:Color,end:Color):Brush {
+    val stops=if(colors.surface==Color.Black) listOf(colors.surfaceContainer,colors.surfaceContainerLow)
+        else listOf(start,end)
+    return Brush.horizontalGradient(stops)
+}
+
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
 @Composable fun Home(m:LibraryModel=viewModel()){
     val ctx=LocalContext.current
     val prefs=m.view.display
-    val light=prefs.theme=="Light"
-    val scheme=if(light) lightColorScheme(background=Color(0xfff2f5fb),surface=Color.White,surfaceVariant=Color(0xffe4ebf5),
-        secondary=Color(0xff223b54),onSecondary=Color.White,primary=Color(0xff006f73),onSurfaceVariant=Color(0xff526478))
-    else darkColorScheme(primary=Color(0xff40d7cc),onPrimary=Color(0xff002521),
-        background=if(prefs.theme=="AMOLED") Color.Black else Color(0xff0b0e15),surface=Color(0xff141922),
-        surfaceVariant=Color(0xff202632),onSurface=Color(0xfff4f7fc),onBackground=Color(0xfff4f7fc),onSurfaceVariant=Color(0xff9fb1c9),
-        secondary=Color(0xffd8e1ee),onSecondary=Color(0xff101622))
+    val scheme=remember(prefs.theme){boxviColors(prefs.theme)}
+    val protected=protectCredentials(m.connected,m.sheet)
+    val window=androidx.activity.compose.LocalActivity.current?.window
+    LaunchedEffect(window,protected){
+        if(protected) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"),m::destination)
     val save:(Media)->Unit={file->
         m.pick(file)?.let { name->
@@ -131,20 +162,19 @@ class MainActivity:ComponentActivity(){
                         placeholder={Text(if(m.tab==2)"Search settings" else "Search loaded files")},singleLine=true,shape=round(28),
                         leadingIcon={Glyph(R.drawable.ic_search)},trailingIcon={IconButton({m.send(UiEvent.Search(false))}){Glyph(R.drawable.ic_close,"Close search")}})
                     LaunchedEffect(focus){focus.requestFocus()}
-                }else
-                Row(Modifier.fillMaxWidth().background(tile.copy(alpha=.75f)).padding(horizontal=14.dp,vertical=9.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    Row(Modifier.weight(1f).clip(round(20)).clickable{m.send(UiEvent.Brand)},verticalAlignment=Alignment.CenterVertically){
-                        Brand(prefs.cloud)
-                        Label("Boxvi",Modifier.padding(start=7.dp),colors.onSurface,16,true)
-                    }
-                    if(m.connected){
+                }else if(m.connected){
+                    Row(Modifier.fillMaxWidth().background(colors.surface.copy(alpha=.75f)).padding(horizontal=14.dp,vertical=9.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        Row(Modifier.weight(1f).clip(round(20)).clickable{m.send(UiEvent.Brand)},verticalAlignment=Alignment.CenterVertically){
+                            Brand(prefs.cloud)
+                            Label("Boxvi",Modifier.padding(start=7.dp),colors.onSurface,16,true)
+                        }
                         BadgedBox(badge={if(m.basket.isNotEmpty())Badge{Text(m.basket.size.toString())}}){
                             Action(R.drawable.ic_basket,"Basket"){m.panel("Basket")}
                         }
                         if(m.tab!=1)Action(R.drawable.ic_search,if(m.tab==2)"Search settings" else "Search files"){m.send(UiEvent.Search(true))}
                         Action(R.drawable.ic_bell,"Notifications"){m.panel("Notifications")}
-                    } else Action(R.drawable.ic_tiles,"Appearance"){m.panel("Appearance")}
+                    }
                 }
                 if(m.busy && (!m.refreshing || tv || !m.canRefresh)) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(m.message!=""&&m.sheet=="") Notice(m)
@@ -171,7 +201,7 @@ class MainActivity:ComponentActivity(){
                         Glyph(R.drawable.ic_add,"Add to TorBox",27,Color(0xff042731))
                     }
                 }
-                if(m.connected) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp).clip(round(30)).background(tile).padding(5.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                if(m.connected) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp).clip(round(30)).background(colors.surface).padding(5.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     listOf("Library","Activity","Settings").forEachIndexed {i,t->
                         val fg=if(m.tab==i)colors.onSecondary else colors.onSurface
                         Row(Modifier.weight(1f).heightIn(min=46.dp).clip(round(if(i==1)10 else 24)).background(if(m.tab==i)colors.secondary else chip)
@@ -186,7 +216,8 @@ class MainActivity:ComponentActivity(){
             }
         }
         if(m.sheet.isNotEmpty()){
-            ModalBottomSheet(onDismissRequest={m.panel("")},sheetState=rememberBottomSheetState(SheetValue.Hidden,setOf(SheetValue.Hidden,SheetValue.Expanded)),containerColor=tile){
+            ModalBottomSheet(onDismissRequest={m.panel("")},sheetState=rememberBottomSheetState(SheetValue.Hidden,setOf(SheetValue.Hidden,SheetValue.Expanded)),containerColor=colors.surface,
+                properties=ModalBottomSheetProperties(securePolicy=if(protected) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)){
                 SheetContent(m,prefs,save)
             }
         }
@@ -203,7 +234,10 @@ class MainActivity:ComponentActivity(){
     val saved=m.screen.remembered
     var persist by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(max=530.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(24.dp),verticalArrangement=Arrangement.Center){
-        Brand(p.cloud,80)
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            Brand(p.cloud,64)
+            Label("Boxvi",color=colors.onSurface,size=27,bold=true)
+        }
         Spacer(Modifier.height(22.dp))
         Label("Your TorBox library",color=colors.onSurface,size=29,bold=true)
         Label("Find your files, follow downloads and pick up where you left off.",Modifier.padding(vertical=14.dp),size=15,lines=4)

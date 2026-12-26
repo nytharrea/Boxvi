@@ -1,5 +1,5 @@
 """Build one deterministic CycloneDX inventory for both Android packages."""
-import json, os, subprocess, sys, tomllib
+import json, os, subprocess, sys, tomllib, uuid
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -43,6 +43,9 @@ for module in ["mobile","tv"]:
 bom = {"bomFormat":"CycloneDX","specVersion":"1.5","version":1,
        "metadata":{"component":{"type":"application","name":"Boxvi","version":version,"licenses":[{"license":{"id":"GPL-3.0-only"}}]}},
        "components":[components[k] for k in sorted(components)]}
+# actions/attest identifies CycloneDX by its serial number. Keep rebuilds reproducible.
+canonical = json.dumps(bom, sort_keys=True, separators=(",", ":"))
+bom["serialNumber"] = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/nytharrea/Boxvi/sbom/" + canonical).urn
 Path("unsigned").mkdir(exist_ok=True)
 Path("unsigned/SBOM.json").write_text(json.dumps(bom,indent=2,sort_keys=True)+"\n")
 print("CycloneDX components:",len(components))

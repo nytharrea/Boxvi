@@ -180,7 +180,7 @@ import kotlin.random.Random
         when(m.activityTab){
             "Transfers"->{
                 item{
-                    Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xff093650),Color(0xff1b2634))),round(26)).padding(20.dp)){
+                    Column(Modifier.fillMaxWidth().background(panelBrush(Color(0xff093650),Color(0xff1b2634)),round(26)).padding(20.dp)){
                         Label("${m.screen.downloading} downloading",color=Color.White,size=22,bold=true)
                         Label("${amount(m.screen.speed)}/s   ·   ${m.screen.ready} ready",color=Color(0xffa6e8ea),size=14)
                     }

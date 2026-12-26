@@ -80,7 +80,14 @@ Search covers loaded files. Clear the search, choose **All** and select **Load m
 <details>
 <summary><strong>Where can I change the look and posters?</strong></summary>
 
-Go to **Settings → Device → Appearance** for the theme, home screen icon and poster grid. Boxvi draws covers locally by default. Adding a TMDB key under **Player &amp; media** sends titles to TMDB to look up posters.
+After signing in, go to **Settings → Device → Appearance** to change the app icon, poster grid or theme. Select **AMOLED** for a pure black background. Boxvi draws covers locally by default. Adding a TMDB key under **Player &amp; media** sends titles to TMDB to look up posters.
+
+</details>
+
+<details>
+<summary><strong>Can I take screenshots?</strong></summary>
+
+Yes. You can capture your library, activity and playback. Boxvi keeps sign-in, link entry and key forms private. Check for personal details before sharing a screenshot.
 
 </details>
 

@@ -597,6 +597,38 @@ mod tests {
     use super::*;
     use crate::{PlayerEvent, UiEvent::*};
     #[test]
+    fn appearance_requires_a_session_but_restores_the_saved_theme() {
+        let a = app();
+        a.dispatch(Brand);
+        assert!(a.view().sheet.is_empty());
+        a.dispatch(Panel {
+            name: "Appearance".into(),
+        });
+        assert!(a.view().sheet.is_empty());
+        a.dispatch(Theme {
+            name: "AMOLED".into(),
+        });
+        assert_eq!(a.view().display.theme, "Midnight");
+
+        a.state().screen.connected = true;
+        a.dispatch(Panel {
+            name: "Appearance".into(),
+        });
+        assert_eq!(a.view().sheet, "Appearance");
+        a.dispatch(Theme {
+            name: "AMOLED".into(),
+        });
+        assert_eq!(a.view().display.theme, "AMOLED");
+        assert!(a.dispatch(Disconnect));
+        a.execute();
+        assert!(a.view().sheet.is_empty());
+        assert_eq!(a.view().display.theme, "AMOLED");
+
+        let restored = app();
+        restored.restore_display([("theme".into(), a.view().display.theme)].into(), false);
+        assert_eq!(restored.view().display.theme, "AMOLED");
+    }
+    #[test]
     fn navigation_and_preferences() {
         let a = app();
         a.restore_display(
