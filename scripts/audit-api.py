@@ -120,7 +120,6 @@ print(status)
 if args.report:
     lines = [
         "# TorBox API coverage", "", status, "",
-        "[Boxvi için eksik işlemler ve öncelikler](TORBOX-ONCELIKLER-TR.md)", "",
         f"OpenAPI SHA-256 `{hashlib.sha256(args.schema.read_bytes()).hexdigest()}`", "",
         "This is a static comparison against the [TorBox OpenAPI document](https://api.torbox.app/openapi.json). "
         "The table maps the requests in `core/src/lib.rs` and `core/src/services.rs`. "

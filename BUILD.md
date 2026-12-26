@@ -74,7 +74,7 @@ Validate new hashes against the upstream publisher before accepting them. Bootst
 
 ## API contract review
 
-See the [TorBox operation inventory](docs/TORBOX-API.md) and [Turkish feature assessment](docs/TORBOX-ONCELIKLER-TR.md). The audit runs offline against a saved OpenAPI document. Tests using live accounts are separate.
+See the [TorBox operation inventory](docs/TORBOX-API.md). The audit runs offline against a saved OpenAPI document. Tests using live accounts are separate.
 
 ## Safety checks
 

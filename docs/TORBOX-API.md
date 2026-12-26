@@ -2,8 +2,6 @@
 
 114 operations on 103 paths. Boxvi uses 17 operations. 94 active operations are outside the current feature set. 3 are deprecated. All 62 account setting keys and base types match. Checked fields used in 11 GET responses.
 
-[Boxvi için eksik işlemler ve öncelikler](TORBOX-ONCELIKLER-TR.md)
-
 OpenAPI SHA-256 `d224b4d715e24a737e7c319d327e70d20fd8804ceba100143f65e35b309476a8`
 
 This is a static comparison against the [TorBox OpenAPI document](https://api.torbox.app/openapi.json). The table maps the requests in `core/src/lib.rs` and `core/src/services.rs`. A listed operation can have additional options that Boxvi does not expose.
