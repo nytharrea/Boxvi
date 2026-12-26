@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Views —" width="106" height="34" viewBox="0 0 106 34">
+<title>Views · —</title>
+<defs><linearGradient id="mint" x2="1" y2=".25"><stop stop-color="#7bf6cf"/><stop offset="1" stop-color="#60dbf2"/></linearGradient></defs>
+<rect x=".5" y=".5" width="105" height="33" rx="9.5" fill="#102b36" stroke="#28505c"/>
+<g transform="translate(9 9) scale(.66667)" stroke="#94f2d2" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="M1.5 12Q12 -4 22.5 12Q12 28 1.5 12Z"/><circle cx="12" cy="12" r="3.2"/></g>
+<path d="M73 10v14" stroke="#94f2d2" stroke-opacity=".28"/>
+<g font-family="Arial,Helvetica,sans-serif" font-size="12.5" font-weight="700" fill="#94f2d2">
+<text x="30" y="21.4" textLength="35" lengthAdjust="spacingAndGlyphs">Views</text>
+<text x="89.5" y="21.4" text-anchor="middle" textLength="13" lengthAdjust="spacingAndGlyphs">—</text>
+</g></svg>

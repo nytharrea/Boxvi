@@ -7,8 +7,8 @@
   <a href="#install"><img src="docs/images/readme/android.svg" width="99" alt="Android 8.0 or later"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="https://img.shields.io/github/downloads/nytharrea/Boxvi/total?style=flat-square&amp;label=Downloads&amp;labelColor=14283e&amp;color=19778c" alt="Total release asset downloads"></a>
-  <img src="https://komarev.com/ghpvc/?username=nytharrea-boxvi&amp;label=Views&amp;color=23756c&amp;style=flat-square" alt="README views">
+  <a href="https://github.com/nytharrea/Boxvi/releases"><img src="docs/images/readme/downloads.svg" height="34" alt="Total release asset downloads"></a>
+  <img src="docs/images/readme/views.svg" height="34" alt="Repository views over 14 days" title="Repository views over 14 days">
 </p>
 
 <p align="center"><strong>From a magnet link to movie night.</strong><br>Browse, play and save your TorBox files on your phone, tablet or TV.</p>

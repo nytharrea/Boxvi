@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Downloads 0" width="132" height="34" viewBox="0 0 132 34">
+<title>Downloads · 0</title>
+<defs><linearGradient id="mint" x2="1" y2=".25"><stop stop-color="#7bf6cf"/><stop offset="1" stop-color="#60dbf2"/></linearGradient></defs>
+<rect x=".5" y=".5" width="131" height="33" rx="9.5" fill="url(#mint)" stroke="#54c9ca"/>
+<g transform="translate(12 9) scale(.66667)" stroke="#052337" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3q0 3 3 3h10q3 0 3-3v-3"/></g>
+<path d="M105 10v14" stroke="#052337" stroke-opacity=".28"/>
+<g font-family="Arial,Helvetica,sans-serif" font-size="12.5" font-weight="700" fill="#052337">
+<text x="33" y="21.4" textLength="64" lengthAdjust="spacingAndGlyphs">Downloads</text>
+<text x="118.5" y="21.4" text-anchor="middle" textLength="7" lengthAdjust="spacingAndGlyphs">0</text>
+</g></svg>
