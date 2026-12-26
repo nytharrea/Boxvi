@@ -1,6 +1,8 @@
 """Check a local TorBox OpenAPI snapshot. No credentials or live account calls."""
 import argparse
 import json
+import hashlib
+from urllib.parse import quote
 import re
 from pathlib import Path
 
@@ -65,20 +67,66 @@ for group, key, create, field, control in [
         check(group + "/" + control, "Reannounce or resume" if group == "torrents" else "Pause or resume",
               media="application/json", fields="operation " + key, verb="POST")
 
+
+# The 11 GET responses are directly consumed by Rust. Resolve local references,
+# nullable file arrays and the two shapes allowed for an RSS result.
+def resolve(schema):
+    if "$ref" in schema:
+        return schemas[schema["$ref"].rsplit("/", 1)[1]]
+    return schema
+
+def data_schema(route):
+    operation = ops[f"GET /v1/api/{route}"]
+    body = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    envelope = resolve(body)["properties"]
+    if "success" not in envelope:
+        raise ValueError(f"Missing success flag for {route}")
+    return resolve(envelope["data"])
+
+def expect_fields(route, model, names):
+    properties = resolve(model)["properties"]
+    missing = set(names.split()) - properties.keys()
+    if missing:
+        raise ValueError(f"Missing response fields for {route}: {sorted(missing)}")
+    return properties
+
+for route, names in [
+    ("downloads/mylist", "download_type id created_at name download_state active progress size airlocked download_speed"),
+    ("notifications/mynotifications", "title message"),
+    ("integration/jobs", "file_name integration status"),
+]:
+    expect_fields(route, data_schema(route)["items"], names)
+expect_fields("user/me", data_schema("user/me"), "email premium_expires_at settings")
+rss = data_schema("rss/getfeeds")
+for model in rss.get("oneOf", [rss]):
+    expect_fields("rss/getfeeds", model.get("items", model), "name status last_checked")
+for group in ("torrents", "usenet", "webdl"):
+    detail = group + "/myitem"
+    files = expect_fields(detail, data_schema(detail), "files")["files"]
+    arrays = [s for s in files.get("anyOf", [files]) if s.get("type") == "array"]
+    if not arrays:
+        raise ValueError(f"Expected files array for {detail}")
+    for array in arrays:
+        expect_fields(detail, array["items"], "id name short_name size")
+    if data_schema(group + "/requestdl").get("type") != "string":
+        raise ValueError(f"Expected download URL for {group}")
+
 retired = {k for k, op in ops.items() if op.get("deprecated")}
 status = (f"{len(ops)} operations on {len(spec['paths'])} paths. "
           f"Boxvi uses {len(used)} operations. {len(ops)-len(used)-len(retired)} active operations "
           f"are outside the current feature set. {len(retired)} are deprecated. "
-          f"All {len(fields)} account setting keys and base types match.")
+          f"All {len(fields)} account setting keys and base types match. Checked fields used in 11 GET responses.")
 print(status)
 if args.report:
     lines = [
         "# TorBox API coverage", "", status, "",
+        "[Boxvi için eksik işlemler ve öncelikler](TORBOX-ONCELIKLER-TR.md)", "",
+        f"OpenAPI SHA-256 `{hashlib.sha256(args.schema.read_bytes()).hexdigest()}`", "",
         "This is a static comparison against the [TorBox OpenAPI document](https://api.torbox.app/openapi.json). "
         "The table maps the requests in `core/src/lib.rs` and `core/src/services.rs`. "
         "A listed operation can have additional options that Boxvi does not expose.", "",
         "The checker compares a maintained request inventory with the schema. It verifies methods, "
-        "required query names, submitted field names and content types. It does not send credentials "
+        "required query names, submitted field names, content types and selected HTTP 200 response fields. It does not send credentials "
         "or prove live account behavior. The Usenet request model lists pause and resume, "
         "while its summary describes deletion only. Confirm those controls on a test account.", "",
         "Use `python3 scripts/audit-api.py openapi.json --report docs/TORBOX-API.md` from the project root. "
@@ -87,5 +135,8 @@ if args.report:
     ]
     for op in sorted(ops, key=lambda k: k.split()[1:]):
         label = used.get(op, "Deprecated" if op in retired else "Unused")
-        lines.append(f"| `{op}` | {label} |")
+        item = ops[op]
+        tag = quote(item.get("tags", ["default"])[0], safe="")
+        link = f"https://api.torbox.app/docs#/{tag}/{item['operationId']}"
+        lines.append(f"| [`{op}`]({link}) | {label} |")
     args.report.write_text("\n".join(lines)+"\n")

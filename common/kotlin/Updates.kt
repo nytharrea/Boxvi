@@ -12,10 +12,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.*
-import uniffi.boxvi.Update
-import uniffi.boxvi.checkUpdate
+import uniffi.boxvi.UpdateFlow
+import uniffi.boxvi.UpdateAction
 
-private fun Context.fetchUpdate(update:Update):Uri {
+private fun Context.fetchUpdate(update:UpdateFlow):Uri {
     val folder=File(cacheDir,"updates").apply { mkdirs() }
     val apk=File.createTempFile("release-", ".apk",folder)
     try {
@@ -33,37 +33,32 @@ private fun Context.fetchUpdate(update:Update):Uri {
 @Composable fun UpdateButton(){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    var pending by remember{mutableStateOf<Update?>(null)}
-    var status by remember{mutableStateOf("")}
-    var busy by remember{mutableStateOf(false)}
-    OutlinedButton(enabled=!busy,onClick={
+    val flow=remember{UpdateFlow()}
+    var state by remember{mutableStateOf(flow.view())}
+    DisposableEffect(flow){onDispose{flow.close()}}
+    OutlinedButton(enabled=!state.busy,onClick={
         scope.launch {
-            busy=true
             try {
-                val update=pending
-                if(update==null){
-                    status="Checking for updates…"
-                    val latest=withContext(Dispatchers.IO){
-                        checkNotNull(checkUpdate(ctx.packageName))
+                val action=flow.begin(ctx.packageManager.canRequestPackageInstalls())
+                state=flow.view()
+                when(action){
+                    UpdateAction.CHECK->withContext(Dispatchers.IO){
+                        flow.check(ctx.packageName,ctx.packageManager.getPackageInfo(ctx.packageName,0).versionCode)
                     }
-                    if(latest.available(ctx.packageManager.getPackageInfo(ctx.packageName,0).versionCode)){
-                        pending=latest
-                        status="A new version is available."
-                    }else {latest.close();status="Boxvi is up to date."}
-                }else if(!ctx.packageManager.canRequestPackageInstalls()){
-                    status="Allow installation, then return and tap Update again."
-                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+ctx.packageName)))
-                }else{
-                    status="Downloading and verifying…"
-                    val uri=withContext(Dispatchers.IO){ctx.fetchUpdate(update)}
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    status="Verified update. Follow the Android instructions."
+                    UpdateAction.PERMISSION->ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:"+ctx.packageName)))
+                    UpdateAction.DOWNLOAD->{
+                        val uri=withContext(Dispatchers.IO){ctx.fetchUpdate(flow)}
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        flow.installerOpened()
+                    }
+                    UpdateAction.IDLE->Unit
                 }
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){status="Couldn’t check or install this update. Try GitHub Releases."}
-            finally{busy=false}
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){if(isActive)flow.failed()}
+            if(isActive)state=flow.view()
         }
-    }){Text(pending?.let{"Update to "+it.version()} ?: "Check for updates")}
-    if(status.isNotEmpty())Text(status)
+    }){Text(state.button)}
+    if(state.message.isNotEmpty())Text(state.message)
 }

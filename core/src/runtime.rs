@@ -150,12 +150,30 @@ pub trait SecureStorage: Send + Sync {
 pub struct BoxviApp {
     storage: Box<dyn SecureStorage>,
     inner: Mutex<Session>,
+    pub(crate) flow: Mutex<crate::flow::Flow>,
     stop: AtomicBool,
     written: AtomicI64,
 }
 impl BoxviApp {
     fn state(&self) -> MutexGuard<'_, Session> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    // Keep navigation checks independent of the size of the file list.
+    pub(crate) fn flow_context(&self) -> crate::flow::Context {
+        let state = self.state();
+        let screen = &state.screen;
+        crate::flow::Context {
+            connected: screen.connected,
+            more: screen.more,
+            saving: screen.saving.is_some(),
+            settings_loaded: screen
+                .account
+                .as_ref()
+                .is_some_and(|a| a.settings.is_some()),
+        }
+    }
+    pub(crate) fn current_playback(&self) -> Option<Playback> {
+        self.state().screen.playing.clone()
     }
     fn request(&self, op: &str, args: Value) -> Result<Value, &'static str> {
         let key = self.state().token.clone();
@@ -208,6 +226,7 @@ impl BoxviApp {
         session.screen.remembered = storage.saved();
         Self {
             inner: Mutex::new(session),
+            flow: Mutex::default(),
             storage,
             stop: AtomicBool::new(false),
             written: AtomicI64::new(0),
@@ -216,6 +235,8 @@ impl BoxviApp {
     pub fn snapshot(&self) -> Screen {
         self.state().screen.clone()
     }
+}
+impl BoxviApp {
     pub fn connect(&self, key: Option<String>, remember: bool) -> String {
         if self.state().screen.connected {
             return "Sign out before switching accounts.".into();
@@ -306,6 +327,9 @@ impl BoxviApp {
     pub fn refresh_interval(&self) -> i64 {
         60000
     }
+}
+#[uniffi::export]
+impl BoxviApp {
     pub fn rows(&self, query: String, category: String, sort: String) -> Vec<Entry> {
         let q = query.trim().to_lowercase();
         let mut rows: Vec<_> = self
@@ -339,6 +363,8 @@ impl BoxviApp {
             .cloned()
             .collect()
     }
+}
+impl BoxviApp {
     pub fn fetch(&self, kind: String) -> String {
         if !matches!(kind.as_str(), "news" | "cloud" | "feeds" | "account") {
             return "Unknown view".into();
@@ -490,7 +516,8 @@ impl BoxviApp {
         self.state().screen.watched.clear()
     }
     pub fn set_art(&self, key: String) -> String {
-        let key = Zeroizing::new(key);
+        let input = Zeroizing::new(key);
+        let key = Zeroizing::new(input.trim().to_owned());
         if self.state().screen.remembered && !self.storage.store("art".into(), key.to_string()) {
             return "Couldn’t update the saved poster key.".into();
         }
@@ -500,6 +527,9 @@ impl BoxviApp {
         s.cache.clear();
         String::new()
     }
+}
+#[uniffi::export]
+impl BoxviApp {
     pub fn artwork(&self, entry: Entry) -> Vec<u8> {
         let id = format!("{}:{}", entry.category, entry.display);
         let key = {
@@ -523,6 +553,8 @@ impl BoxviApp {
         }
         data
     }
+}
+impl BoxviApp {
     pub fn begin_save(&self, media: Media) -> bool {
         let s = &mut self.state().screen;
         if !s.connected || s.saving.is_some() {
@@ -534,6 +566,9 @@ impl BoxviApp {
         s.device_message = "Saving to your device".into();
         true
     }
+}
+#[uniffi::export]
+impl BoxviApp {
     pub fn cancel_save(&self) {
         self.stop.store(true, Ordering::Release)
     }
@@ -560,6 +595,94 @@ impl BoxviApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{PlayerEvent, UiEvent::*};
+    #[test]
+    fn navigation_and_preferences() {
+        let a = app();
+        a.restore_display(
+            [
+                ("auto".into(), "true".into()),
+                ("grid".into(), "bad".into()),
+                ("theme".into(), "bad".into()),
+            ]
+            .into(),
+            true,
+        );
+        assert_eq!(a.view().display.theme, "Midnight");
+        assert!(a.view().display.grid && a.view().display.cloud);
+        a.state().screen.connected = true;
+        a.dispatch(Navigate { index: 1 });
+        assert_eq!(a.view().refresh_delay_ms, Some(60000));
+        a.dispatch(Panel {
+            name: "Basket".into(),
+        });
+        assert!(!a.dispatch(Timer));
+        assert!(!a.dispatch(Refresh));
+        assert!(a.view().can_refresh); // keep the background scroll container mounted
+        a.dispatch(Panel {
+            name: String::new(),
+        });
+        assert!(a.dispatch(Timer));
+        assert!(!a.dispatch(Refresh));
+        assert!(!a.view().refreshing);
+        a.execution_failed();
+        assert!(a.dispatch(Refresh));
+        assert!(a.view().refreshing);
+        a.execution_failed();
+        a.dispatch(Search { open: true });
+        a.dispatch(Query {
+            text: "film".into(),
+        });
+        a.dispatch(Back);
+        assert!(!a.view().searching && a.view().query.is_empty());
+        a.dispatch(Back);
+        assert!(!a.view().can_go_back);
+        a.dispatch(Theme {
+            name: "Light".into(),
+        });
+        a.dispatch(Category {
+            name: "Anime".into(),
+        });
+        assert!(a.dispatch(Disconnect));
+        a.execute();
+        a.execute();
+        assert!(!a.snapshot().connected && !a.view().busy);
+        assert_eq!(a.view().category, "All");
+        assert_eq!(a.view().display.theme, "Light");
+    }
+    #[test]
+    fn picker_is_one_shot() {
+        let a = app();
+        a.state().screen.connected = true;
+        assert!(a.prepare_save(file(1)).is_some());
+        assert!(!a.destination_chosen(false));
+        assert!(!a.destination_chosen(true));
+        a.prepare_save(file(2));
+        a.dispatch(PickerFailed);
+        assert!(!a.destination_chosen(true));
+        a.prepare_save(file(3));
+        assert!(a.destination_chosen(true));
+        assert!(a.prepare_save(file(4)).is_none());
+        assert_eq!(a.snapshot().saving.unwrap().uid, "3");
+        assert_eq!(a.view().activity_tab, "Device");
+        assert!(!a.view().can_refresh);
+    }
+    #[test]
+    fn player_ignores_dispose_after_completion() {
+        let a = app();
+        a.state().screen.playing = Some(Playback {
+            media: file(1),
+            url: String::new(),
+            resume_at: 0,
+        });
+        a.player_event("1".into(), PlayerEvent::Paused, 9000, 20000);
+        assert_eq!(a.snapshot().watched.len(), 1);
+        a.player_event("2".into(), PlayerEvent::Closed, 0, 0);
+        assert!(a.snapshot().playing.is_some());
+        a.player_event("1".into(), PlayerEvent::Completed, 0, 0);
+        a.player_event("1".into(), PlayerEvent::Paused, 9000, 20000);
+        assert!(a.snapshot().watched.is_empty() && a.snapshot().playing.is_none());
+    }
     struct Memory(AtomicBool);
     impl SecureStorage for Memory {
         fn saved(&self) -> bool {

@@ -1,5 +1,5 @@
-name: Release Boxvi
-run-name: Android • ${{ github.ref_name }}
+name: Boxvi • Build and release
+run-name: Boxvi • ${{ startsWith(github.ref, 'refs/tags/') && 'Signed release' || 'Unsigned build check' }} • ${{ github.ref_name }} • Mobile + TV
 on: workflow_dispatch
 permissions:
   contents: read
@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    name: Build Mobile & TV
+    name: Build and verify unsigned Android Mobile and TV APKs
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -74,7 +74,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
   sign:
-    name: Approve & sign both APKs
+    name: Sign Mobile and TV APKs in the release environment
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     environment: release
@@ -137,7 +137,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
   publish:
-    name: Verify, attest & publish
+    name: Verify signatures, attest and publish GitHub release
     needs: sign
     runs-on: ubuntu-24.04
     permissions:

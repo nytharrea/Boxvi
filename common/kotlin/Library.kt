@@ -1,4 +1,5 @@
 package app.boxvi.android
+import uniffi.boxvi.UiEvent
 
 import uniffi.boxvi.amount
 
@@ -111,7 +112,7 @@ import kotlin.random.Random
             Column(verticalArrangement=Arrangement.spacedBy(16.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        listOf("All","Movies","Series","Anime","Other").forEach{Pick(it,m.category==it){m.category=it}}
+                        listOf("All","Movies","Series","Anime","Other").forEach{Pick(it,m.category==it){m.send(UiEvent.Category(it))}}
                     }
                     Action(R.drawable.ic_controls,"Sort and filter"){m.panel("Sort & filter")}
                 }
@@ -120,7 +121,7 @@ import kotlin.random.Random
                     LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)){
                         items(history.size){idx->
                             val watch=history[idx]
-                            Row(Modifier.width(237.dp).clip(round(24)).background(tile).clickable{m.play(watch.media)}.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
+                            Row(Modifier.width(237.dp).clip(round(24)).background(tile).clickable{m.send(UiEvent.Play(watch.media))}.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
                                 Cover(m,watch.media.entry,Modifier.size(47.dp,60.dp).clip(round(14)),true)
                                 Column(Modifier.weight(1f).padding(start=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                                     Label(watch.media.entry.display,color=colors.onSurface,bold=true,lines=1)
@@ -133,8 +134,8 @@ import kotlin.random.Random
                 }
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     Label("My TorBox files (${rows.size})",Modifier.weight(1f),size=13,bold=true)
-                    Pick("Grid",grid){p.grid=true;p.persist()}
-                    Pick("List",!grid){p.grid=false;p.persist()}
+                    Pick("Grid",grid){m.send(UiEvent.Grid(true))}
+                    Pick("List",!grid){m.send(UiEvent.Grid(false))}
                 }
             }
         }
@@ -144,7 +145,7 @@ import kotlin.random.Random
             val e=rows[idx]
             val ep=e.episode.ifEmpty{null}
             val sub=listOfNotNull(ep?:e.added.take(4).ifEmpty{null},e.size,if(e.status=="Ready")null else "${e.percent}%").joinToString("  ·  ")
-            if(grid)Column(Modifier.fillMaxWidth().clip(round(23)).background(tile).clickable{m.open(e)}){
+            if(grid)Column(Modifier.fillMaxWidth().clip(round(23)).background(tile).clickable{m.send(UiEvent.Open(e))}){
                 Cover(m,e,Modifier.fillMaxWidth().aspectRatio(.78f))
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                     Label(e.display,color=colors.onSurface,size=14,bold=true,lines=1)
@@ -153,11 +154,11 @@ import kotlin.random.Random
                 }
             } else FileRow(m,e)
         }
-        if(m.more)item(span={GridItemSpan(maxLineSpan)}){OutlinedButton({m.load(true)},enabled=!m.busy){Text("Load more")}}
+        if(m.more)item(span={GridItemSpan(maxLineSpan)}){OutlinedButton({m.send(UiEvent.More)},enabled=!m.busy){Text("Load more")}}
     }
 }
 @Composable fun FileRow(m:LibraryModel,e:Entry){
-    Row(Modifier.fillMaxWidth().clip(round(22)).background(tile).clickable{m.open(e)}.padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+    Row(Modifier.fillMaxWidth().clip(round(22)).background(tile).clickable{m.send(UiEvent.Open(e))}.padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Cover(m,e,Modifier.size(55.dp,73.dp).clip(round(15)),true)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Label(e.display,color=colors.onSurface,size=14,bold=true)
@@ -175,7 +176,7 @@ import kotlin.random.Random
 
     LazyColumn(Modifier.widthIn(max=760.dp).fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item{Title("Activity")}
-        item{Choices(listOf("Transfers","Cloud","RSS","Device"),m.activityTab){m.switchFeed(it)}}
+        item{Choices(listOf("Transfers","Cloud","RSS","Device"),m.activityTab){m.send(UiEvent.Feed(it))}}
         when(m.activityTab){
             "Transfers"->{
                 item{
@@ -184,10 +185,10 @@ import kotlin.random.Random
                         Label("${amount(m.screen.speed)}/s   ·   ${m.screen.ready} ready",color=Color(0xffa6e8ea),size=14)
                     }
                 }
-                item{Choices(listOf("All","Active","Ready","Other"),m.active){m.active=it}}
+                item{Choices(listOf("All","Active","Ready","Other"),m.active){m.send(UiEvent.Filter(it))}}
                 items(data){FileRow(m,it)}
                 if(data.isEmpty())item{Label("No transfers here.")}
-                if(m.more)item{OutlinedButton({m.load(true)}){Text("Load more")}}
+                if(m.more)item{OutlinedButton({m.send(UiEvent.More)}){Text("Load more")}}
             }
             "Device"-> item{
                 val f=m.saving

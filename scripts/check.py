@@ -40,7 +40,7 @@ def verify(apk, package, version, code):
             check_elf(file)
             if lib.filename.endswith("/libboxvi.so"):
                 symbols = subprocess.check_output(["readelf", "-Ws", file], text=True)
-                for entry in ("constructor_boxviapp_new", "method_boxviapp_save", "method_update_verify"):
+                for entry in ("constructor_boxviapp_new", "method_boxviapp_save", "method_boxviapp_dispatch", "method_boxviapp_execute", "method_updateflow_verify"):
                     if "uniffi_boxvi_fn_" + entry not in symbols:
                         raise ValueError("Missing Rust runtime export: " + entry)
 

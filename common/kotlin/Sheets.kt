@@ -1,4 +1,6 @@
 package app.boxvi.android
+import uniffi.boxvi.UiEvent
+import uniffi.boxvi.PlayerEvent
 
 import uniffi.boxvi.amount
 
@@ -31,26 +33,25 @@ import androidx.compose.ui.viewinterop.AndroidView
 
 @Composable fun Player(m:LibraryModel,play:Playback){
     val ctx=LocalContext.current
-    val video=remember(play){VideoView(ctx)}
+    val video=remember(play.media.uid){VideoView(ctx)}
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var finished by remember{mutableStateOf(false)}
-    fun store(){
-        if(!finished && video.duration>0)m.progress(play.media,video.currentPosition,video.duration)
+    fun report(event:PlayerEvent){
+        m.player(play.media.uid,event,video.currentPosition,video.duration)
     }
     DisposableEffect(video){
         val obs=androidx.lifecycle.LifecycleEventObserver{_,ev->
-            if(ev==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){store();video.pause()}
+            if(ev==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){report(PlayerEvent.PAUSED);video.pause()}
         }
         owner.lifecycle.addObserver(obs)
-        onDispose{store();owner.lifecycle.removeObserver(obs);video.stopPlayback()}
+        onDispose{report(PlayerEvent.PAUSED);owner.lifecycle.removeObserver(obs);video.stopPlayback()}
     }
-    BackHandler{m.closePlayer()}
+    BackHandler{report(PlayerEvent.CLOSED)}
     Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
         AndroidView(factory={
             video.apply{
                 setMediaController(MediaController(ctx).also{it.setAnchorView(this)})
-                setOnErrorListener{_,_,_->m.closePlayer();m.message="Can’t play this file. Save it and try another player.";true}
-                setOnCompletionListener{finished=true;m.progress(play.media,0,0);m.closePlayer()}
+                setOnErrorListener{_,_,_->report(PlayerEvent.ERROR);true}
+                setOnCompletionListener{report(PlayerEvent.COMPLETED)}
                 setOnPreparedListener{
                     val resumeAt=play.resumeAt
                     if(resumeAt>0)seekTo(resumeAt)
@@ -60,7 +61,7 @@ import androidx.compose.ui.viewinterop.AndroidView
             }
         },modifier=Modifier.fillMaxSize())
         Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-            Action(R.drawable.ic_back,"Close player"){m.closePlayer()}
+            Action(R.drawable.ic_back,"Close player"){report(PlayerEvent.CLOSED)}
             Label(play.media.name,Modifier.padding(10.dp),Color.White,13,true)
         }
     }
@@ -82,7 +83,7 @@ import androidx.compose.ui.viewinterop.AndroidView
     LazyColumn(Modifier.fillMaxWidth().imePadding(),contentPadding=PaddingValues(16.dp,0.dp,16.dp,34.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{Row(verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){Title(field?.label?:shot)}
-            Action(R.drawable.ic_close,"Close"){m.sheet=""}
+            Action(R.drawable.ic_close,"Close"){m.panel("")}
         }}
         if(m.busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
         if(m.message.isNotBlank())item{Notice(m)}
@@ -100,7 +101,7 @@ import androidx.compose.ui.viewinterop.AndroidView
                         }
                     }
                     if(e.operation.isNotEmpty())item{
-                        OutlinedButton({m.control(e)},enabled=!m.busy){
+                        OutlinedButton({m.send(UiEvent.Control(e))},enabled=!m.busy){
                             Text(when(e.operation){"pause"->"Pause transfer";"resume"->"Resume transfer";else->"Find more peers"})
                         }
                     }
@@ -113,9 +114,9 @@ import androidx.compose.ui.viewinterop.AndroidView
                         Label(f.name,color=colors.onSurface,size=14,bold=true,lines=4)
                         Label(amount(f.bytes))
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            if(f.playable)Button({m.play(f)},enabled=!m.busy){Text("Play")}
+                            if(f.playable)Button({m.send(UiEvent.Play(f))},enabled=!m.busy){Text("Play")}
                             OutlinedButton({save(f)},enabled=m.saving==null&&!m.busy){Text("Save")}
-                            TextButton({m.toggle(f)}){Text(if(chosen)"Remove" else "+ Basket")}
+                            TextButton({m.send(UiEvent.Toggle(f))}){Text(if(chosen)"Remove" else "+ Basket")}
                         }
                     }
                 }
@@ -124,32 +125,32 @@ import androidx.compose.ui.viewinterop.AndroidView
                 item{Choices(listOf("Torrent","Web","Usenet"),source){source=it}}
                 item{OutlinedTextField(input,{input=it},Modifier.fillMaxWidth(),label={Text(when(source){"Torrent"->"Magnet link";"Web"->"Web address";else->"NZB link"})},shape=round(16),maxLines=4)}
                 item{Label("This adds a transfer to your TorBox account. Your plan limits apply.",lines=3)}
-                item{Button({m.add(source,input)},Modifier.fillMaxWidth(),enabled=input.isNotBlank()&&!m.busy){Text("Add transfer")}}
+                item{Button({m.send(UiEvent.Add(source,input))},Modifier.fillMaxWidth(),enabled=input.isNotBlank()&&!m.busy){Text("Add transfer")}}
             }
             "Sort & filter"->{
-                items(listOf("Recent","Name","Size","Ready")){s->Pick(if(s=="Ready")"Ready only" else s,m.sort==s,Modifier.fillMaxWidth()){m.sort=s;m.sheet=""}}
-                item{TextButton({m.query="";m.category="All";m.sort="Recent";m.sheet=""}){Text("Clear filters")}}
+                items(listOf("Recent","Name","Size","Ready")){s->Pick(if(s=="Ready")"Ready only" else s,m.sort==s,Modifier.fillMaxWidth()){m.send(UiEvent.Sort(s))}}
+                item{TextButton({m.send(UiEvent.ClearFilters)}){Text("Clear filters")}}
             }
             "Appearance"->{
-                item{Label("Color theme",bold=true);Spacer(Modifier.height(9.dp));Choices(listOf("Midnight","AMOLED","Light"),p.theme){p.theme=it;p.persist()}}
+                item{Label("Color theme",bold=true);Spacer(Modifier.height(9.dp));Choices(listOf("Midnight","AMOLED","Light"),p.theme){m.send(UiEvent.Theme(it))}}
                 item{Label("App icon",bold=true)}
                 item{Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
                     listOf(false,true).forEach{v->
                         Column(Modifier.weight(1f).clip(round(24)).background(chip).border(if(v==p.cloud)2.dp else 0.dp,if(v==p.cloud)accent else Color.Transparent,round(24)).clickable{
-                            if(v!=p.cloud)try{ctx.changeIcon(v);p.cloud=v}catch(ex:Exception){m.message="Couldn’t change the icon."}
+                            if(v!=p.cloud)try{ctx.changeIcon(v);m.send(UiEvent.IconResult(v,true))}catch(ex:Exception){m.send(UiEvent.IconResult(v,false))}
                         }.padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(7.dp)){
                             Brand(v,76);Label((if(v==p.cloud)"✓  " else "")+if(v)"Cloud" else "Boxvi",color=colors.onSurface,bold=true)
                         }
                     }
                 }}
-                item{ToggleRow("Poster grid","Switch off for a compact list.",p.grid){p.grid=it;p.persist()}}
+                item{ToggleRow("Poster grid","Switch off for a compact list.",p.grid){m.send(UiEvent.Grid(it))}}
             }
             "License"->{
                 item{Label("Boxvi · GNU GPL version 3 only",bold=true)}
                 item{Text("Copyright © Boxvi contributors. This software comes without warranty. You can share and change it under the terms below. Boxvi branding is covered separately.")}
                 item{OutlinedButton({
                     val intent=android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(ctx.getString(R.string.boxvi_source)))
-                    try{ctx.startActivity(intent)}catch(e:Exception){m.message=ctx.getString(R.string.boxvi_source)}
+                    try{ctx.startActivity(intent)}catch(e:Exception){m.send(UiEvent.Notice(ctx.getString(R.string.boxvi_source)))}
                 }){Text("Get the source code")}}
                 items(paragraphs){Text(it,style=MaterialTheme.typography.bodySmall)}
             }
@@ -157,24 +158,24 @@ import androidx.compose.ui.viewinterop.AndroidView
                 item{Info(R.drawable.ic_user,m.account?.email.orEmpty().ifBlank{"TorBox account"},m.account?.expires.orEmpty().take(10).let{if(it=="")"Connected" else "Plan ends $it"})}
                 item{Label("Signing out clears your keys, basket and viewing progress from this session.",lines=4)}
                 item{UpdateButton()}
-                item{OutlinedButton({m.disconnect()},enabled=!m.busy&&m.saving==null){Text("Sign out")}}
+                item{OutlinedButton({m.send(UiEvent.Disconnect)},enabled=!m.busy&&m.saving==null){Text("Sign out")}}
             }
             "Player & media"->{
-                item{ToggleRow("Continue watching","Show recently played files during this session.",p.cinema){p.cinema=it;p.persist()}}
-                item{TextButton({m.clearHistory();m.message="Viewing history cleared."}){Text("Clear viewing history")}}
+                item{ToggleRow("Continue watching","Show recently played files during this session.",p.cinema){m.send(UiEvent.Cinema(it))}}
+                item{TextButton({m.send(UiEvent.ClearHistory)}){Text("Clear viewing history")}}
                 item{Title("Movie and TV posters")}
                 item{Label("Optional. Boxvi sends titles to TMDB to find posters. Your poster key follows your Remember me choice. Matches may be inaccurate.",lines=6)}
                 item{Label("This product uses the TMDB API but is not endorsed or certified by TMDB.",lines=3)}
                 if(!m.screen.posters){
                     item{OutlinedSecureTextField(posterKey,Modifier.fillMaxWidth(),label={Text("TMDB key or read token")},textObfuscationMode=TextObfuscationMode.Hidden)}
-                    item{Button({m.saveArt(posterKey.text.toString().trim())},enabled=posterKey.text.isNotBlank()){Text("Enable posters")}}
-                }else item{Button({m.saveArt("")}){Text("Turn off posters")}}
+                    item{Button({m.send(UiEvent.Posters(posterKey.text.toString()))},enabled=posterKey.text.isNotBlank()){Text("Enable posters")}}
+                }else item{Button({m.send(UiEvent.Posters(""))}){Text("Turn off posters")}}
             }
             "Device downloads"->{
                 item{Label("Select Save on a file and choose its destination. Keep Boxvi open. If a transfer stops, remove the partial file and start again.",lines=5)}
-                item{Button({m.navigate(1);m.activityTab="Device";m.sheet=""}){Text("View downloads")}}
+                item{Button({m.send(UiEvent.Downloads)}){Text("View downloads")}}
             }
-            "Activity updates"->item{ToggleRow("Refresh transfers","Every minute while viewing the first page in Activity.",p.auto){p.auto=it;p.persist()}}
+            "Activity updates"->item{ToggleRow("Refresh transfers","Every minute while viewing the first page in Activity.",p.auto){m.send(UiEvent.Auto(it))}}
             "Notifications"->{
                 if(!m.busy&&m.news.isEmpty())item{Label("No notifications.")}
                 items(m.news){n->Info(R.drawable.ic_bell,n.title,n.subtitle)}

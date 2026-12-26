@@ -23,18 +23,27 @@ flowchart TD
 | Location | Responsibility |
 | --- | --- |
 | `core/domain/src/lib.rs` | Pure classification, episode metadata, supported extensions and allowed transfer actions |
+| `core/src/flow.rs` | Typed UI events, navigation, search and filter state, display preference defaults, one-shot file selection, playback events, refresh scheduling and command completion |
 | `core/src/runtime.rs` | Session, library, filters, aggregate progress, commands, cache, basket, playback history, download cancellation, byte limits and refresh eligibility |
 | `core/src/lib.rs` and `services.rs` | UniFFI scaffolding, HTTPS, TorBox API routes, library parsing, file stream, poster lookup and GitHub release discovery |
 | `core/src/settings.json` and `settings.rs` | 62 field definitions, display models, secret masking, input validation and coupled settings |
-| `core/src/updater.rs` | Release selection, size and SHA-256 checks, package, version and signer policy |
-| `common/kotlin/State.kt` | Lifecycle, dispatching blocking calls off the UI thread, presenting Rust snapshots and screen navigation |
+| `core/src/updater.rs` | Update state machine, permission decisions, release selection, size and SHA-256 checks, package, version and signer policy |
+| `common/kotlin/State.kt` | Lifecycle, dispatching blocking calls off the UI thread, displaying Rust snapshots and adapting Android SharedPreferences |
 | `Vault.kt`, `AndroidDestination.kt` | Keystore encryption, key storage and Android document writes requested by Rust |
 | `Updates.kt` | Android cache path, OS package and signing information, permission prompt and installer intent |
-| Other Compose files | Screen layouts, UI preferences, visual formatting, form drafts, media playback surface, file picker and app icon selection |
+| Other Compose files | Screen layouts, visual formatting, form drafts, media playback surface, file picker and Android launcher aliases |
+
+## Events and lifecycle
+
+Compose sends a typed `UiEvent` to `BoxviApp.dispatch`. Local interactions update the Rust view immediately. A true return schedules one call to `execute` on the Android I/O dispatcher. Rust admits only one foreground request at a time, takes the job before doing I/O and applies the outcome to the view when it finishes. No flow lock is held during network or Android callbacks. A file transfer can run independently. Session reset preserves display preferences and discards account-specific view state.
+
+Rust supplies a refresh interval only for the visible first page of transfers when auto refresh is enabled. Android supplies the resumed lifecycle and timer. Rust rechecks eligibility on every tick. VideoView reports pause, completion, errors and exit. The native session decides what to retain and ignores stale callbacks for a closed player.
+
+The Rust `UpdateFlow` keeps a candidate in memory. It requests a permission prompt when needed and accepts package information only after a successful size and hash check. Android supplies package metadata, certificates and the installer intent. Rust checks the application ID, increasing version code, tag, matching signer and pinned certificate. The app does not contact GitHub on the sign-in screen.
 
 ## How a download works
 
-1. Compose obtains a destination URI from the Android document picker.
+1. Rust reserves a pending file and suggests a name. Compose passes the result of the Android document picker back once, including cancellation.
 2. Rust accepts one active transfer, gets a fresh TorBox link and reads bounded buffers.
 3. The Android adapter writes each buffer to the provider for the chosen URI. Rust counts delivered bytes, checks cancellation and verifies the expected length when supplied.
 4. After a successful close, Rust removes that item from the basket. The UI displays progress and the outcome.
@@ -45,7 +54,7 @@ The transfer is foreground-only. There is no resumable chunk store, UIDT job or 
 
 Keep new API payloads, application decisions and side effects in Rust. Give Compose typed results rather than arbitrary JSON. Add a callback trait when a feature needs Android-only functionality. The generated binding directory is recreated by the native build. There is no hand-written JNI. Android UniFFI bindings use JNA.
 
-Run `cargo test --manifest-path core/Cargo.toml --workspace --locked` and `python3 scripts/release-guard.py` before the full build. The guard detects common networking and JSON imports in app Kotlin. APK checks validate three native entry points per ABI along with alignment, the package identity, and the included GPL text. These tests complement device testing. See [BUILD.md](BUILD.md).
+Run `cargo test --manifest-path core/Cargo.toml --workspace --locked` and `python3 scripts/release-guard.py` before the full build. The guard detects common networking and JSON imports in app Kotlin. APK checks validate five native entry points per ABI along with alignment, the package identity, and the included GPL text. These tests complement device testing. See [BUILD.md](BUILD.md).
 
 
 ## UI and device boundary

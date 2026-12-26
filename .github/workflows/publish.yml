@@ -1,4 +1,5 @@
-name: Publish Boxvi
+name: Boxvi • Plan release
+run-name: Boxvi • ${{ inputs.publish && 'Prepare signed release' || 'Plan build check' }} • ${{ github.ref_name }}
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    name: Plan Android version
+    name: Validate source and calculate Android version
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     outputs:
@@ -47,7 +48,7 @@ jobs:
           range=HEAD
           if [[ -n "$last" ]]; then
             if ! gh release view "$last" --json isDraft -q '.isDraft' | grep -qx false; then
-              echo "Finish the pending release $last using Release Boxvi." >&2
+              echo "Finish the pending release $last using Boxvi • Build and release." >&2
               exit 1
             fi
             range="$last..HEAD"
@@ -56,7 +57,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "### ${tag:-No user-facing changes}" >> "$GITHUB_STEP_SUMMARY"
   dispatch:
-    name: Start Android build
+    name: Dispatch Mobile and TV workflow
     needs: plan
     if: needs.plan.outputs.tag != '' || !inputs.publish
     runs-on: ubuntu-24.04

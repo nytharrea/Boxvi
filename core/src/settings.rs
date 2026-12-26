@@ -241,3 +241,36 @@ fn menus() {
     assert_eq!(device_menu("POSTERS".into())[0].panel, "Player & media");
     assert!(find_fields("WebDAV".into(), "Stremio".into()).is_empty());
 }
+
+#[uniffi::export]
+pub fn choose_setting(field: Field, mut draft: SettingValue, id: String) -> SettingValue {
+    if !field.choices.contains_key(&id) {
+        return draft;
+    }
+    if !field.multiple {
+        draft.text = id.clone();
+        draft.selected = vec![id];
+    } else if draft.selected.contains(&id) {
+        draft.selected.retain(|k| k != &id);
+    } else {
+        draft.selected.push(id)
+    }
+    draft
+}
+#[test]
+fn choices_follow_schema() {
+    for multiple in [false, true] {
+        let f = setting_fields()
+            .into_iter()
+            .find(|f| f.multiple == multiple && !f.choices.is_empty())
+            .unwrap();
+        let id = f.choices.keys().next().unwrap().clone();
+        let draft = choose_setting(f.clone(), SettingValue::default(), id.clone());
+        assert_eq!(draft.selected.len(), 1);
+        let draft = choose_setting(f, draft, id.clone());
+        assert_eq!(draft.selected.is_empty(), multiple);
+        if !multiple {
+            assert_eq!(draft.text, id)
+        }
+    }
+}

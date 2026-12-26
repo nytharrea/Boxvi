@@ -1,4 +1,5 @@
 package app.boxvi.android
+import uniffi.boxvi.UiEvent
 
 import android.content.Context
 import android.content.ComponentName
@@ -58,34 +59,31 @@ import kotlinx.coroutines.*
                     Label("›",color=Color.White,size=20)
                 }
             }
-            item{Choices(listOf("TorBox","Device"),m.settingsTab){m.settingsTab=it}}
+            item{Choices(listOf("TorBox","Device"),m.settingsTab){m.send(UiEvent.SettingsTab(it))}}
             if(m.settingsTab=="TorBox")items(groups){g->
                 Info(R.drawable.ic_controls,g.panel,g.description){
-                    m.closeSearch()
-                    m.section=g.panel
-                    if(prefs==null)m.accountInfo()
+                    m.send(UiEvent.Section(g.panel))
                 }
             }
         }
         if(!root){
             item{Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                Action(R.drawable.ic_back,"Back"){m.closeSearch();m.section=""}
+                Action(R.drawable.ic_back,"Back"){m.send(UiEvent.Section(""))}
                 Title(m.section)
             }}
         }
         if(!root || term.isNotBlank()){
-            if(prefs==null)item{Info(R.drawable.ic_user,"Load account settings","Get your current preferences from TorBox"){m.accountInfo()}}
+            if(prefs==null)item{Info(R.drawable.ic_user,"Load account settings","Get your current preferences from TorBox"){m.send(UiEvent.Account)}}
             else items(results){field->
                 val value=prefs[field.key]?.summary.orEmpty()
-                Info(R.drawable.ic_controls,field.label,if(root)"${field.group}  ·  $value" else value){m.sheet="field/${field.key}"}
+                Info(R.drawable.ic_controls,field.label,if(root)"${field.group}  ·  $value" else value){m.panel("field/${field.key}")}
             }
             if(results.isEmpty() && (!root || device.isEmpty()))item{Label("No matching settings")}
         }
         if(root && (m.settingsTab=="Device" || term.isNotBlank())){
             if(tv && term.isBlank())item{
                 Info(R.drawable.ic_stack,"Refresh library","Press Menu on your remote to refresh the current screen."){
-                    m.navigate(0)
-                    m.refreshCurrent()
+                    m.send(UiEvent.RefreshLibrary)
                 }
             }
             items(device){row->
@@ -96,7 +94,7 @@ import kotlinx.coroutines.*
                     "Activity updates"->R.drawable.ic_pulse
                     else->R.drawable.ic_stack
                 }
-                Info(icon,row.panel,row.description){m.panel(if(row.panel=="License and source code")"License" else row.panel)}
+                Info(icon,row.panel,row.description){m.panel(row.panel)}
             }
         }
     }
@@ -106,26 +104,24 @@ import kotlinx.coroutines.*
     val value=m.account?.settings?.get(f.key)?:return
     val key=f.key
     val secret=remember(key){TextFieldState()}
-    var text by remember(key){mutableStateOf(value.text)}
+    var draft by remember(key){mutableStateOf(value)}
     var checked by remember(key){mutableStateOf(value.checked)}
-    var chosen by remember(key){mutableStateOf(value.selected)}
     Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
         Label("${f.group}  ·  Changes apply to your TorBox account.",lines=3)
         if(f.kind=="boolean")ToggleRow(f.label,"",checked){checked=it}
         else if(f.choices.isNotEmpty()){
             f.choices.forEach{(id,label)->
-                val on=id in chosen
+                val on=id in draft.selected
                 Pick((if(on)"✓  " else "")+label,on,Modifier.fillMaxWidth()){
-                    if(f.multiple)chosen=if(on)chosen-id else chosen+id
-                    else {chosen=listOf(id);text=id}
+                    draft=uniffi.boxvi.chooseSetting(f,draft,id)
                 }
             }
         } else if(f.secret) OutlinedSecureTextField(secret,Modifier.fillMaxWidth(),shape=round(17),
             textObfuscationMode=TextObfuscationMode.Hidden,label={Text("Enter a new value")})
-        else OutlinedTextField(text,{text=it},Modifier.fillMaxWidth(),singleLine=true,shape=round(17),
+        else OutlinedTextField(draft.text,{draft=draft.copy(text=it)},Modifier.fillMaxWidth(),singleLine=true,shape=round(17),
             label={Text(if(key=="subscribed_email_segments")"Separate topics with commas" else f.label)})
         Button(onClick={
-            m.edit(key,if(f.secret)secret.text.toString() else text,checked,chosen)
+            m.send(UiEvent.Edit(key,if(f.secret)secret.text.toString() else draft.text,checked,draft.selected))
         },modifier=Modifier.fillMaxWidth(),enabled=!m.busy){Text("Save to TorBox")}
     }
 }

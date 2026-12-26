@@ -4,7 +4,7 @@ Extract the source archive at the root of a new GitHub repository on `main`. Inc
 
 ## Check a build
 
-Run **Actions → Release Boxvi → Run workflow → main**. This compiles both targets without signing or publishing. The temporary `unsigned` artifact cannot be installed as is. No signing secrets are required. A check on main uses the initial development version. Choose **Re-run failed jobs** after resolving transient failures.
+Run **Actions → Boxvi • Build and release → Run workflow → main**. This compiles both targets without signing or publishing. The temporary `unsigned` artifact cannot be installed as is. No signing secrets are required. A check on main uses the initial development version. Choose **Re-run failed jobs** after resolving transient failures.
 
 ## Publish from the main branch
 
@@ -13,7 +13,7 @@ Run **Actions → Release Boxvi → Run workflow → main**. This compiles both 
 3. On your own machine inspect the public certificate using `keytool -list -v -keystore YOUR_FILE -alias YOUR_ALIAS`. Set **Settings → Secrets and variables → Actions → Variables** → `BOXVI_CERT_SHA256` to the public certificate SHA-256 fingerprint. Colons are accepted. This is separate from the hash of the keystore file.
 4. Only under **Settings → Environments → release → Environment secrets**, add `ANDROID_KEYSTORE_BASE64` (single line base64 of a dedicated single-key keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Base64 is not encryption. Keep an encrypted offline backup. Never use a web converter or paste secrets into source, logs or chat. First rehearse with a disposable key in a separate test repository.
 5. Enable Actions and permit the built-in token to create tags, dispatch workflows and publish releases. Keep the four environment secrets unavailable to planning, building and publishing. The signing job uses a fresh hosted runner, no repository checkout, a network-isolated signing subprocess and a temporary file in memory. GitHub and the runner remain trusted parties. Review both APK checksums, workflow revision and tag before approving.
-6. Update `RELEASE.md` in English for each release. Run **Publish Boxvi**, select **main**, check **Publish a signed release**, and leave **Move from 0.x to the first stable release** off for the initial v0.1.0. The release workflow runs against the new tag. Approve only the expected signing job. If it fails, re-run the failed jobs of that tag. A pending tag blocks new releases. Never move an existing published tag.
+6. Update `RELEASE.md` in English for each release. Run **Boxvi • Plan release**, select **main**, check **Publish a signed release**, and leave **Move from 0.x to the first stable release** off for the initial v0.1.0. The release workflow runs against the new tag. Approve only the expected signing job. If it fails, re-run the failed jobs of that tag. A pending tag blocks new releases. Never move an existing published tag.
 7. Subsequent commits under common, core, mobile or tv use `feat:`, `fix:`, `perf:`, `ui:` or `style:`. The highest change wins. Breaking changes bump minor before 1.0 and major after. Documentation alone produces no new version. Version names are derived from tags. Notes are curated in RELEASE.md, not copied from the commit log.
 
 ## Rust workspace
@@ -71,6 +71,10 @@ git diff -- settings-gradle.lockfile gradle/verification-metadata.xml mobile/gra
 ```
 
 Validate new hashes against the upstream publisher before accepting them. Bootstrap hashes establish a local baseline. Never auto-accept verification changes in CI. To compare two unsigned builds of the same committed revision locally, use `bash scripts/repeat-build.sh v0.1.0`. Keep the same Rust, JDK, SDK, NDK and Linux versions. A repeatability test on one machine does not establish reproducibility on other hosts. ECDSA signatures are excluded.
+
+## API contract review
+
+See the [TorBox operation inventory](docs/TORBOX-API.md) and [Turkish feature assessment](docs/TORBOX-ONCELIKLER-TR.md). The audit runs offline against a saved OpenAPI document. Tests using live accounts are separate.
 
 ## Safety checks
 
