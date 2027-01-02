@@ -1,0 +1,12 @@
+Boxvi is an independent, open-source, zero-telemetry Android client for TorBox, powered by a native Rust core and Jetpack Compose Material 3 Expressive.
+
+Key Features:
+• Cloud Library Management — Browse, search, filter, pause, resume, reannounce, and manage your TorBox Torrents, Web Downloads, and Usenet items from a fast, cached Home screen.
+• Reliable Device Downloads — Background Rust downloader with live progress notifications, pause/resume, speed limits, and local MD5 integrity checks.
+• Optional Watch & Addons — Connect your own Stremio or Nuvio addons for metadata and streams, protected by Boxvi's built-in API-key leak guard.
+• TorBox AI Assistant — Stream responses with conversation history and tool usage indicators.
+• Account, Stats & Service Health — View subscription status, download statistics, CDN speedtests, RSS feeds, and live TorBox server status.
+• Expressive Personalization — True #000000 AMOLED, Midnight Dark, Pure Monochrome (Dark & Light), and rich accent themes with Ticket Mark branding and smooth 120 Hz animations.
+• Privacy First — Hardware-backed encrypted API-key storage, optional Biometric App Lock, optional Hide in App Switcher, zero ads, and zero tracking.
+
+Boxvi is unofficial software and is not affiliated with TorBox. An existing TorBox account is required.

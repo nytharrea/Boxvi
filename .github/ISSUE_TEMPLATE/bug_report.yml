@@ -1,0 +1,67 @@
+name: Bug Report
+description: Report a crash, visual glitch, or unexpected behavior in Boxvi
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Reminder:** Never paste your TorBox API key, personal email address, private torrent/magnet links, or signed download URLs in public issues. For security vulnerabilities, use **Private Vulnerability Reporting** in the Security tab instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: Boxvi Version
+      description: Found under Settings → About Boxvi
+      placeholder: "e.g. v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: android
+    attributes:
+      label: Android Version & Device
+      placeholder: "e.g. Android 16 · Galaxy S24 Ultra / Pixel 9"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Home & Cloud Library (Torrents / Web Downloads / Usenet)
+        - Item Details & File Actions
+        - Device Downloads (Background Downloader)
+        - Watch & Stremio/Nuvio Addons
+        - AI Assistant
+        - Settings, Themes & Account
+        - Sign-In / Quick Sign-In
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clearly describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Home tab
+        2. Tap '...'
+        3. Observe '...'
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy Check
+      options:
+        - label: I have redacted any API keys, private emails, or personal links from this report and screenshots.
+          required: true

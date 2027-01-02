@@ -1,0 +1,18 @@
+# Keep SHA-pinned GitHub Actions up to date quietly (monthly, max 2 open PRs).
+# Commit prefix `chore(ci)` is automatically excluded from Boxvi Release Notes.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(ci)"
+      include: "scope"
+    labels:
+      - "ci"

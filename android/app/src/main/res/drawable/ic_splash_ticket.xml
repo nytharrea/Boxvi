@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+
+    <!--
+      Exact 1:1 pixel-matched Ticket Mark geometry for Android 12-16 SplashScreen API.
+      Inside Android's 288dp centered icon viewport, scaling BoxviLogoMark's 108x108
+      coordinate space by 1.1x at offset (84.6, 84.6) places the emblem at dead center
+      (144, 144) with a 118.8dp virtual box (ticket 88.0dp x 61.6dp), matching
+      TicketFlightSplashOverlay Frame 0 to the sub-pixel for a zero-jump handoff.
+    -->
+    <group
+        android:translateX="84.6"
+        android:translateY="84.6"
+        android:scaleX="1.1"
+        android:scaleY="1.1">
+
+        <!-- Left Ticket Body with semicircular left notch & carved Play triangle -->
+        <path
+            android:fillColor="#F8FAFC"
+            android:fillType="evenOdd"
+            android:pathData="M28,26 L65.3,26 L65.3,82 L28,82 A14,14 0 0,1 14,68 L14,62.4 A8.4,8.4 0 0,0 14,45.6 L14,40 A14,14 0 0,1 28,26 Z M35.5,43.5 L55.5,54 L35.5,64.5 Z" />
+
+        <!-- Right Ticket Stub (Cyan -> Violet) with semicircular right notch & carved barcode ticks -->
+        <path
+            android:fillType="evenOdd"
+            android:pathData="M67.7,26 L80,26 A14,14 0 0,1 94,40 L94,45.6 A8.4,8.4 0 0,0 94,62.4 L94,68 A14,14 0 0,1 80,82 L67.7,82 Z M74.9,39.5 A1.4,1.4 0 0,1 76.3,40.9 L76.3,67.1 A1.4,1.4 0 0,1 74.9,68.5 A1.4,1.4 0 0,1 73.5,67.1 L73.5,40.9 A1.4,1.4 0 0,1 74.9,39.5 Z M80.8,42.5 L81.6,42.5 A1.6,1.6 0 0,1 83.2,44.1 L83.2,63.9 A1.6,1.6 0 0,1 81.6,65.5 L80.8,65.5 A1.6,1.6 0 0,1 79.2,63.9 L79.2,44.1 A1.6,1.6 0 0,1 80.8,42.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="67.7"
+                    android:startY="26"
+                    android:endX="94"
+                    android:endY="82">
+                    <item android:color="#38BDF8" android:offset="0.0" />
+                    <item android:color="#A855F7" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

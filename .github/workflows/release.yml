@@ -1,0 +1,956 @@
+name: Release
+run-name: "${{ startsWith(github.ref, 'refs/tags/v') && format('Release {0}', github.ref_name) || (inputs.dry_run && 'Release Dry-Run' || (inputs.version != '' && format('Release {0}', inputs.version) || 'Release (Auto)')) }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. v1.0.0 or v1.0.0-rc.1). Leave blank for automatic SemVer."
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark as GitHub pre-release & omit update.json (stable users will not be prompted)"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Rehearsal mode: build & verify all 3 ABIs, F-Droid & SBOM without signing, committing, or publishing"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan & Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.prep.outputs.tag }}
+      version: ${{ steps.prep.outputs.version }}
+      is_prerelease: ${{ steps.prep.outputs.is_prerelease }}
+      should_commit: ${{ steps.prep.outputs.should_commit }}
+      commit_sha: ${{ steps.prep.outputs.commit_sha }}
+      source_date_epoch: ${{ steps.prep.outputs.source_date_epoch }}
+      is_dry_run: ${{ steps.prep.outputs.is_dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve version, SOURCE_DATE_EPOCH & release notes
+        id: prep
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'
+          PRERELEASE_REGEX='-(alpha|beta|rc)\.[0-9]+$'
+          COMMIT_SHA=$(git rev-parse HEAD)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "${COMMIT_SHA}")
+          IS_DRY_RUN="false"
+          if [[ "${INPUT_DRY_RUN}" == "true" ]]; then
+            IS_DRY_RUN="true"
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ ! "${TAG}" =~ ${TAG_REGEX} ]]; then
+              echo "::error::Tag must match vX.Y.Z or vX.Y.Z-(alpha|beta|rc).N (got '${TAG}')"
+              exit 1
+            fi
+            IS_PRERELEASE="false"
+            if [[ "${TAG}" =~ ${PRERELEASE_REGEX} ]]; then
+              IS_PRERELEASE="true"
+            fi
+            SHOULD_COMMIT="false"
+          else
+            if [[ -n "${INPUT_VER}" ]]; then
+              if [[ ! "${INPUT_VER}" =~ ${TAG_REGEX} ]]; then
+                echo "::error::Version must match vX.Y.Z or vX.Y.Z-(alpha|beta|rc).N (got '${INPUT_VER}')"
+                exit 1
+              fi
+              TAG="${INPUT_VER}"
+            else
+              TAG=$(python3 scripts/release_version.py --next-tag)
+            fi
+
+            if [[ "${IS_DRY_RUN}" != "true" ]] && git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+              echo "::error::Tag ${TAG} already exists. Push new feat/fix commits first or provide a version override."
+              exit 1
+            fi
+
+            IS_PRERELEASE="false"
+            if [[ "${INPUT_PRERELEASE}" == "true" || "${TAG}" =~ ${PRERELEASE_REGEX} ]]; then
+              IS_PRERELEASE="true"
+            fi
+
+            if [[ "${IS_PRERELEASE}" == "true" || "${IS_DRY_RUN}" == "true" ]]; then
+              SHOULD_COMMIT="false"
+            else
+              SHOULD_COMMIT="true"
+            fi
+          fi
+
+          VERSION="${TAG#v}"
+          echo "Planned release: ${TAG} (version=${VERSION}, prerelease=${IS_PRERELEASE}, dry_run=${IS_DRY_RUN}, commit=${SHOULD_COMMIT}, sha=${COMMIT_SHA}, epoch=${SOURCE_DATE_EPOCH})"
+          python3 scripts/release_version.py --release-notes "${TAG}" > dist/RELEASE_NOTES.md
+          python3 scripts/release_version.py --app-changelog "${TAG}" > dist/APP_CHANGELOG.txt
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "should_commit=${SHOULD_COMMIT}"
+            echo "commit_sha=${COMMIT_SHA}"
+            echo "source_date_epoch=${SOURCE_DATE_EPOCH}"
+            echo "is_dry_run=${IS_DRY_RUN}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload planned release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-plan
+          path: |
+            dist/RELEASE_NOTES.md
+            dist/APP_CHANGELOG.txt
+          retention-days: 1
+
+      - name: Setup pinned Rust toolchain
+        run: |
+          rustup install --no-self-update
+          rustc --version
+          cargo --version
+
+      - name: Cache Rust host build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+          shared-key: "rust-host"
+
+      - name: Check formatting, Clippy & Rust tests
+        working-directory: rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p boxvi-core --no-default-features -- -D warnings
+          cargo test --locked --workspace
+          cargo test --locked -p boxvi-core --no-default-features
+
+      - name: Install Rust & workflow audit tools
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny,cargo-audit,zizmor
+
+      - name: Audit licenses, advisories & workflows
+        run: |
+          set -euo pipefail
+          cargo deny --manifest-path rust/Cargo.toml check licenses bans sources
+          cargo audit --file rust/Cargo.lock
+          zizmor --offline --no-progress .github/workflows/
+
+  build-native:
+    name: "Native · ${{ matrix.abi }}"
+    runs-on: ubuntu-latest
+    needs: plan
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+            check_16kb: true
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+            check_16kb: false
+          - abi: x86_64
+            target: x86_64-linux-android
+            check_16kb: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        run: |
+          rustup install --no-self-update
+          rustc --version
+
+      - name: Cache Rust target (${{ matrix.abi }})
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+          shared-key: "rust-release-${{ matrix.abi }}"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Ensure Android NDK
+        run: |
+          set -euo pipefail
+          if [[ ! -d "$ANDROID_HOME/ndk/30.0.16248370" ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370"
+          fi
+
+      - name: Compile libboxvi_core.so (${{ matrix.abi }})
+        working-directory: rust
+        env:
+          ABI: ${{ matrix.abi }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all --remap-path-prefix=${{ github.workspace }}=/boxvi"
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          cargo ndk --platform 29 \
+            -t "${ABI}" \
+            -o ../android/app/src/main/jniLibs \
+            build -p boxvi-core --release --locked
+
+      - name: Verify 16 KB alignment, UniFFI exports & size budget
+        env:
+          ABI: ${{ matrix.abi }}
+          CHECK_16KB: ${{ matrix.check_16kb }}
+          MAX_SO_BYTES: "8388608"
+        run: |
+          set -euo pipefail
+          SO="android/app/src/main/jniLibs/${ABI}/libboxvi_core.so"
+          test -f "$SO"
+
+          if [[ "${CHECK_16KB}" == "true" ]]; then
+            readelf -Wl "$SO" | awk '/LOAD/ { if ($NF != "0x4000" && $NF != "0x10000") { print "Bad ELF alignment: " $NF; exit 1 } }'
+          fi
+
+          LLVM_NM="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          EXPORTS=$("$LLVM_NM" -D --defined-only "$SO" | awk '{print $3}')
+          EXPORT_COUNT=$(printf '%s\n' "$EXPORTS" | grep -c . || true)
+          if [[ "$EXPORT_COUNT" -lt 100 ]]; then
+            echo "::error::Unexpectedly low UniFFI export count (${EXPORT_COUNT}) in ${SO}"
+            exit 1
+          fi
+          UNEXPECTED=$(printf '%s\n' "$EXPORTS" | grep -vE '^(JNI_OnLoad|uniffi_|ffi_boxvi_core_|UNIFFI_META_|__aeabi_)' || true)
+          if [[ -n "$UNEXPECTED" ]]; then
+            echo "::error::Unexpected exported symbols in ${SO}:"
+            printf '%s\n' "$UNEXPECTED"
+            exit 1
+          fi
+
+          BYTES=$(stat -c%s "$SO")
+          SHA=$(sha256sum "$SO" | awk '{print $1}')
+          echo "${ABI}: ${BYTES} bytes, ${EXPORT_COUNT} exports, sha256=${SHA}"
+          if [[ "$BYTES" -gt "$MAX_SO_BYTES" ]]; then
+            echo "::error::${SO} exceeded 8 MiB size budget (${BYTES} > ${MAX_SO_BYTES})"
+            exit 1
+          fi
+
+          mkdir -p "stage/jniLibs/${ABI}" stage/metrics
+          cp "$SO" "stage/jniLibs/${ABI}/libboxvi_core.so"
+          python3 - "$ABI" "$BYTES" "$EXPORT_COUNT" "$SHA" <<'PY'
+          import json, pathlib, sys
+          abi, size_b, exports, sha = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+          pathlib.Path(f"stage/metrics/native-{abi}.json").write_text(
+              json.dumps({"abi": abi, "bytes": size_b, "exports": exports, "sha256": sha}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload native artifact (${{ matrix.abi }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.abi }}
+          path: stage/
+          retention-days: 1
+
+  verify-fdroid:
+    name: F-Droid Verification
+    runs-on: ubuntu-latest
+    needs: plan
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Setup pinned Rust toolchain
+        run: |
+          rustup install --no-self-update
+          rustc --version
+
+      - name: Cache Rust F-Droid build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+          shared-key: "rust-fdroid-arm64"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - name: Ensure Android SDK & NDK
+        run: |
+          set -euo pipefail
+          PKGS=()
+          [[ -d "$ANDROID_HOME/platforms/android-37.2" ]] || PKGS+=("platforms;android-37.2")
+          [[ -d "$ANDROID_HOME/build-tools/37.0.0" ]] || PKGS+=("build-tools;37.0.0")
+          [[ -d "$ANDROID_HOME/ndk/30.0.16248370" ]] || PKGS+=("ndk;30.0.16248370")
+          if [[ "${#PKGS[@]}" -gt 0 ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${PKGS[@]}"
+          fi
+
+      - name: Compile F-Droid native library (--no-default-features)
+        working-directory: rust
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all --remap-path-prefix=${{ github.workspace }}=/boxvi"
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          cargo ndk --platform 29 \
+            -t arm64-v8a \
+            -o ../android/app/src/main/jniLibs \
+            build -p boxvi-core --release --locked --no-default-features
+
+      - name: Generate UniFFI Kotlin bindings
+        run: python3 scripts/generate_bindings.py
+
+      - name: Assemble F-Droid release APK
+        working-directory: android
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleFdroidRelease \
+            -PboxviVersion="${RELEASE_VERSION}" \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+
+      - name: Verify F-Droid binary cleanliness & hardening
+        run: |
+          set -euo pipefail
+          AAPT2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          mapfile -t APKS < <(find android/app/build/outputs/apk/fdroid/release -name '*arm64-v8a*unsigned*.apk' | sort)
+          APK="${APKS[0]:-}"
+          test -f "$APK"
+
+          rm -rf /tmp/fdroid-inspect
+          mkdir -p /tmp/fdroid-inspect
+          unzip -q "$APK" 'classes*.dex' 'lib/arm64-v8a/libboxvi_core.so' -d /tmp/fdroid-inspect
+
+          if strings /tmp/fdroid-inspect/lib/arm64-v8a/libboxvi_core.so /tmp/fdroid-inspect/classes*.dex \
+            | grep -Eqi '(releases/latest/download/update\.json|api\.github\.com/repos/nytharrea/Boxvi/releases|arm64_apk_url|universal_apk_url)'; then
+            echo "::error::GitHub release-check reference leaked into F-Droid binary!"
+            exit 1
+          fi
+
+          DUMP=$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml)
+          echo "$DUMP" | grep -q 'allowBackup.*=false'
+          echo "$DUMP" | grep -q 'fullBackupContent.*=false'
+          echo "$DUMP" | grep -q 'usesCleartextTraffic.*=false'
+
+          PERMS=$("$AAPT2" dump permissions "$APK" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p")
+          BAD_PERMS=$(printf '%s\n' "$PERMS" | grep -vE '^(android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|FOREGROUND_SERVICE|FOREGROUND_SERVICE_DATA_SYNC|POST_NOTIFICATIONS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|USE_BIOMETRIC|USE_FINGERPRINT)|dev\.boxvi\.android\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
+          if [[ -n "$BAD_PERMS" ]]; then
+            echo "::error::Unexpected permissions in F-Droid APK:"
+            printf '%s\n' "$BAD_PERMS"
+            exit 1
+          fi
+          echo "F-Droid flavor verified clean: 0 release-check references, hardened manifest, allowlisted permissions."
+
+  build-android:
+    name: Android APKs & SBOM
+    runs-on: ubuntu-latest
+    needs: [plan, build-native, verify-fdroid]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Download compiled native libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: staged-native
+
+      - name: Place native libraries into jniLibs
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/jniLibs
+          cp -r staged-native/jniLibs/* android/app/src/main/jniLibs/
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "android/app/src/main/jniLibs/${abi}/libboxvi_core.so"
+          done
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Setup pinned Rust toolchain
+        run: |
+          rustup install --no-self-update
+          rustc --version
+
+      - name: Cache Rust host build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+          shared-key: "rust-host"
+
+      - name: Ensure Android SDK
+        run: |
+          set -euo pipefail
+          PKGS=()
+          [[ -d "$ANDROID_HOME/platforms/android-37.2" ]] || PKGS+=("platforms;android-37.2")
+          [[ -d "$ANDROID_HOME/build-tools/37.0.0" ]] || PKGS+=("build-tools;37.0.0")
+          if [[ "${#PKGS[@]}" -gt 0 ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "${PKGS[@]}"
+          fi
+
+      - name: Generate UniFFI Kotlin bindings
+        run: python3 scripts/generate_bindings.py
+
+      - name: Run unit tests & build unsigned release APKs
+        working-directory: android
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testGithubDebugUnitTest assembleGithubRelease \
+            -PboxviVersion="${RELEASE_VERSION}" \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+
+      - name: Run APK security, permission & size budget gates
+        env:
+          MAX_ARM64_APK_BYTES: "13631488"
+          MAX_UNIV_APK_BYTES: "26214400"
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          AAPT2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+
+          for VARIANT in arm64-v8a universal; do
+            mapfile -t FOUND < <(find android/app/build/outputs/apk/github/release -name "*${VARIANT}*unsigned*.apk" | sort)
+            RAW="${FOUND[0]:-}"
+            test -f "$RAW"
+
+            DUMP=$("$AAPT2" dump xmltree "$RAW" --file AndroidManifest.xml)
+            echo "$DUMP" | grep -q 'allowBackup.*=false'
+            echo "$DUMP" | grep -q 'fullBackupContent.*=false'
+            echo "$DUMP" | grep -q 'usesCleartextTraffic.*=false'
+
+            PERMS=$("$AAPT2" dump permissions "$RAW" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p")
+            BAD_PERMS=$(printf '%s\n' "$PERMS" | grep -vE '^(android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|FOREGROUND_SERVICE|FOREGROUND_SERVICE_DATA_SYNC|POST_NOTIFICATIONS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|USE_BIOMETRIC|USE_FINGERPRINT)|dev\.boxvi\.android\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
+            if [[ -n "$BAD_PERMS" ]]; then
+              echo "::error::Unexpected permissions in ${VARIANT} APK:"
+              printf '%s\n' "$BAD_PERMS"
+              exit 1
+            fi
+
+            BYTES=$(stat -c%s "$RAW")
+            LIMIT="$MAX_UNIV_APK_BYTES"
+            if [[ "$VARIANT" == "arm64-v8a" ]]; then
+              LIMIT="$MAX_ARM64_APK_BYTES"
+            fi
+            if [[ "$BYTES" -gt "$LIMIT" ]]; then
+              echo "::error::${VARIANT} unsigned APK exceeded budget (${BYTES} > ${LIMIT})"
+              exit 1
+            fi
+
+            cp "$RAW" "dist/app-${VARIANT}-unsigned.apk"
+            echo "${VARIANT} unsigned APK verified: ${BYTES} bytes"
+          done
+
+      - name: Generate CycloneDX 1.5 SBOM & build metrics
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT_SHA: ${{ needs.plan.outputs.commit_sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import pathlib
+          import re
+          import tomllib
+          import zipfile
+
+          version = os.environ["RELEASE_VERSION"]
+          commit_sha = os.environ["COMMIT_SHA"]
+          epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+          timestamp = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          components = []
+
+          cargo_lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text(encoding="utf-8"))
+          for pkg in cargo_lock.get("package", []):
+              name = pkg.get("name", "")
+              ver = pkg.get("version", "")
+              if not name or not ver:
+                  continue
+              is_local = "source" not in pkg
+              comp = {
+                  "type": "library",
+                  "name": name,
+                  "version": ver,
+                  "scope": "required",
+              }
+              if not is_local:
+                  comp["purl"] = f"pkg:cargo/{name}@{ver}"
+              components.append(comp)
+
+          libs_toml = tomllib.loads(pathlib.Path("android/gradle/libs.versions.toml").read_text(encoding="utf-8"))
+          versions = libs_toml.get("versions", {})
+          for alias, spec in libs_toml.get("libraries", {}).items():
+              if alias == "junit":
+                  continue
+              group = spec.get("group", "")
+              name = spec.get("name", "")
+              ver_ref = spec.get("version", {})
+              if isinstance(ver_ref, dict) and "ref" in ver_ref:
+                  ver = str(versions.get(ver_ref["ref"], "bom-managed"))
+              elif isinstance(ver_ref, str):
+                  ver = ver_ref
+              else:
+                  ver = f"bom-{versions.get('compose-bom', 'managed')}"
+              if group and name:
+                  components.append({
+                      "type": "library",
+                      "group": group,
+                      "name": name,
+                      "version": ver,
+                      "purl": f"pkg:maven/{group}/{name}@{ver}",
+                      "scope": "required",
+                  })
+
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "version": 1,
+              "metadata": {
+                  "timestamp": timestamp,
+                  "component": {
+                      "type": "application",
+                      "name": "Boxvi",
+                      "group": "dev.boxvi.android",
+                      "version": version,
+                      "licenses": [{"license": {"id": "GPL-3.0-or-later"}}],
+                      "properties": [
+                          {"name": "boxvi:commit", "value": commit_sha},
+                          {"name": "boxvi:source_date_epoch", "value": str(epoch)},
+                      ],
+                  },
+              },
+              "components": components,
+          }
+          pathlib.Path("dist/boxvi-sbom.cdx.json").write_text(
+              json.dumps(sbom, indent=2) + "\n", encoding="utf-8"
+          )
+
+          native_metrics = {}
+          for p in sorted(pathlib.Path("staged-native/metrics").glob("native-*.json")):
+              data = json.loads(p.read_text(encoding="utf-8"))
+              native_metrics[data["abi"]] = data
+
+          dex_bytes = 0
+          with zipfile.ZipFile("dist/app-arm64-v8a-unsigned.apk") as zf:
+              for info in zf.infolist():
+                  if re.fullmatch(r"classes\d*\.dex", info.filename):
+                      dex_bytes += info.file_size
+
+          metrics = {
+              "version": version,
+              "commit_sha": commit_sha,
+              "source_date_epoch": epoch,
+              "sbom_components": len(components),
+              "dex_bytes": dex_bytes,
+              "native": native_metrics,
+          }
+          pathlib.Path("dist/build-metrics.json").write_text(
+              json.dumps(metrics, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"Generated deterministic CycloneDX SBOM ({len(components)} components) & build metrics.")
+          PY
+
+      - name: Upload unsigned release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-release
+          path: |
+            dist/app-arm64-v8a-unsigned.apk
+            dist/app-universal-unsigned.apk
+            dist/boxvi-sbom.cdx.json
+            dist/build-metrics.json
+          retention-days: 1
+
+  release:
+    name: Sign & Publish
+    runs-on: ubuntu-latest
+    needs: [plan, build-android]
+    if: needs.plan.outputs.is_dry_run != 'true'
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      EXPECTED_CERT_SHA256: "aa5d441107d9c32221f02fc7d437f51581d677d7d3687a679a79fd0a0f5f6d7d"
+    steps:
+      - name: Harden signing runner (egress firewall)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          disable-sudo: true
+          disable-telemetry: true
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            uploads.github.com:443
+            objects.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            dl.google.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            timestamp.sigstore.dev:443
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download release plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+          path: dist
+
+      - name: Download unsigned release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-release
+          path: dist
+
+      - name: Ensure Android build-tools (zipalign & apksigner)
+        run: |
+          set -euo pipefail
+          if [[ ! -d "$ANDROID_HOME/build-tools/37.0.0" ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;37.0.0"
+          fi
+
+      - name: Sign & verify release APKs (v2 + v3, 16 KB aligned)
+        env:
+          BOXVI_KEYSTORE_B64: ${{ secrets.BOXVI_KEYSTORE_B64 }}
+          BOXVI_KEYSTORE_PASSWORD: ${{ secrets.BOXVI_KEYSTORE_PASSWORD }}
+          BOXVI_KEY_ALIAS: ${{ vars.BOXVI_KEY_ALIAS || 'boxvi' }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/publish
+          KS_TMP=$(mktemp /tmp/boxvi-ks-XXXXXX.p12)
+          trap 'shred -u "$KS_TMP" 2>/dev/null || rm -f "$KS_TMP"' EXIT
+          printf '%s' "$BOXVI_KEYSTORE_B64" | base64 -d > "$KS_TMP"
+          chmod 600 "$KS_TMP"
+
+          ZIPALIGN="$ANDROID_HOME/build-tools/37.0.0/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+
+          for VARIANT in arm64-v8a universal; do
+            RAW="dist/app-${VARIANT}-unsigned.apk"
+            ALIGNED="/tmp/app-${VARIANT}-aligned.apk"
+            OUT="dist/publish/app-${VARIANT}-release.apk"
+
+            "$ZIPALIGN" -P 16 -f -v 4 "$RAW" "$ALIGNED"
+            "$APKSIGNER" sign \
+              --min-sdk-version 29 \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --ks "$KS_TMP" \
+              --ks-type PKCS12 \
+              --ks-key-alias "$BOXVI_KEY_ALIAS" \
+              --ks-pass env:BOXVI_KEYSTORE_PASSWORD \
+              --out "$OUT" \
+              "$ALIGNED"
+            rm -f "$ALIGNED"
+
+            "$ZIPALIGN" -c -P 16 4 "$OUT"
+            VERIFY_OUT=$("$APKSIGNER" verify -v --min-sdk-version 29 --print-certs "$OUT")
+            echo "$VERIFY_OUT" | grep -qi "$EXPECTED_CERT_SHA256"
+            echo "Verified signed ${OUT} (v2+v3, 16 KB aligned, cert pinned)."
+          done
+
+          cp dist/boxvi-sbom.cdx.json dist/publish/boxvi-sbom.cdx.json
+
+      - name: Generate checksums, update.json & Release Scorecard
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist/publish
+            sha256sum app-arm64-v8a-release.apk app-universal-release.apk boxvi-sbom.cdx.json > SHA256SUMS.txt
+          )
+
+          ARM64_SHA=$(awk '/app-arm64-v8a-release\.apk/ {print $1}' dist/publish/SHA256SUMS.txt)
+          UNIV_SHA=$(awk '/app-universal-release\.apk/ {print $1}' dist/publish/SHA256SUMS.txt)
+          ARM64_BYTES=$(stat -c%s dist/publish/app-arm64-v8a-release.apk)
+          UNIV_BYTES=$(stat -c%s dist/publish/app-universal-release.apk)
+
+          if [[ "${IS_PRERELEASE}" != "true" ]]; then
+            python3 - "${ARM64_SHA}" "${UNIV_SHA}" <<'PY'
+          import datetime as dt, json, os, pathlib, sys
+          arm64_sha, univ_sha = sys.argv[1], sys.argv[2]
+          ver = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+          published_at = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%d")
+          app_cl = pathlib.Path("dist/APP_CHANGELOG.txt")
+          notes = (app_cl if app_cl.exists() else pathlib.Path("dist/RELEASE_NOTES.md")).read_text(encoding="utf-8").strip()
+          manifest = {
+              "latest_version": ver,
+              "tag": tag,
+              "release_url": f"https://github.com/nytharrea/Boxvi/releases/tag/{tag}",
+              "published_at": published_at,
+              "arm64_apk_url": f"https://github.com/nytharrea/Boxvi/releases/download/{tag}/app-arm64-v8a-release.apk",
+              "arm64_sha256": arm64_sha,
+              "universal_apk_url": f"https://github.com/nytharrea/Boxvi/releases/download/{tag}/app-universal-release.apk",
+              "universal_sha256": univ_sha,
+              "changelog": notes,
+          }
+          pathlib.Path("dist/publish/update.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          fi
+
+          python3 - "${ARM64_BYTES}" "${UNIV_BYTES}" "${ARM64_SHA}" "${UNIV_SHA}" <<'PY'
+          import json, os, pathlib, sys
+          arm64_b, univ_b, arm64_sha, univ_sha = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+          tag = os.environ["RELEASE_TAG"]
+          ver = os.environ["RELEASE_VERSION"]
+          prerelease = os.environ["IS_PRERELEASE"] == "true"
+          metrics = json.loads(pathlib.Path("dist/build-metrics.json").read_text(encoding="utf-8"))
+          notes = pathlib.Path("dist/RELEASE_NOTES.md").read_text(encoding="utf-8").strip()
+
+          def mib(b: int) -> str:
+              return f"{b / (1024 * 1024):.2f} MiB ({b:,} B)"
+
+          lines = [
+              f"## 🛡️ Boxvi Release Scorecard — `{tag}`",
+              "",
+              "| Check / Metric | Result |",
+              "|---|---|",
+              f"| **Version** | `{ver}` ({'Pre-release · `update.json` omitted' if prerelease else 'Stable · `update.json` published'}) |",
+              f"| **Reproducible Timestamp** | `SOURCE_DATE_EPOCH={metrics['source_date_epoch']}` |",
+              f"| **arm64-v8a Signed APK** | `{mib(arm64_b)}` |",
+              f"| **Universal Signed APK** | `{mib(univ_b)}` |",
+              f"| **DEX Size (`classes.dex`)** | `{mib(metrics['dex_bytes'])}` |",
+              f"| **CycloneDX 1.5 SBOM** | `{metrics['sbom_components']}` components (`boxvi-sbom.cdx.json`) |",
+              "| **Rust Core & Security Tests** | ✅ Clippy `-D warnings` · API-key leak & parser gates passed |",
+              "| **F-Droid Binary Cleanliness** | ✅ 0 release-check strings in `--no-default-features` APK |",
+              "| **Permissions & Manifest** | ✅ Allowlisted permissions only · `allowBackup=false` · `fullBackupContent=false` · `usesCleartextTraffic=false` |",
+              "| **Signing & Alignment** | ✅ `zipalign -P 16` · APK v2+v3 (`v1=false`) · EC `secp521r1` Cert SHA-256 pinned · Harden-Runner egress block |",
+              "",
+              "### Native Libraries (`libboxvi_core.so`)",
+              "",
+              "| ABI | Size | Dynamic UniFFI Exports | SHA-256 (prefix) |",
+              "|---|---:|---:|---|",
+          ]
+          for abi in ("arm64-v8a", "armeabi-v7a", "x86_64"):
+              info = metrics["native"].get(abi, {})
+              lines.append(
+                  f"| `{abi}` | `{mib(info.get('bytes', 0))}` | `{info.get('exports', 0)}` | `{info.get('sha256', '')[:16]}…` |"
+              )
+          lines.extend([
+              "",
+              "### Signed APK SHA-256",
+              "```text",
+              f"{arm64_sha}  app-arm64-v8a-release.apk",
+              f"{univ_sha}  app-universal-release.apk",
+              "```",
+              "",
+              "---",
+              "",
+              notes,
+              "",
+          ])
+          with pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines))
+          PY
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/publish/app-arm64-v8a-release.apk
+            dist/publish/app-universal-release.apk
+            dist/publish/boxvi-sbom.cdx.json
+
+      - name: Commit version bump & Fastlane changelogs (stable releases)
+        id: commit_release
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          SHOULD_COMMIT: ${{ needs.plan.outputs.should_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${SHOULD_COMMIT}" == "true" ]]; then
+            python3 scripts/release_version.py --update-changelog "${RELEASE_TAG}"
+            python3 scripts/release_version.py --write-fastlane-changelog "${RELEASE_TAG}"
+            python3 - "${RELEASE_TAG}" "${RELEASE_VERSION}" <<'PY'
+          import pathlib, re, sys
+          sys.path.insert(0, "scripts")
+          from release_version import compute_base_version_code
+
+          tag, version = sys.argv[1], sys.argv[2]
+          base_code = compute_base_version_code(tag)
+
+          cargo = pathlib.Path("rust/Cargo.toml")
+          text = cargo.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{version}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Failed to update workspace version in rust/Cargo.toml"
+          cargo.write_text(updated, encoding="utf-8")
+
+          lock = pathlib.Path("rust/Cargo.lock")
+          lock_text = lock.read_text(encoding="utf-8")
+          lock_updated, lock_count = re.subn(
+              r'(\[\[package\]\]\nname = "boxvi-core"\nversion = )"[^"]+"',
+              rf'\1"{version}"',
+              lock_text,
+          )
+          assert lock_count == 1, f"Expected 1 workspace package in rust/Cargo.lock, got {lock_count}"
+          lock.write_text(lock_updated, encoding="utf-8")
+
+          pathlib.Path("android/version.properties").write_text(
+              f"versionName={version}\nversionCode={base_code}\n",
+              encoding="utf-8",
+          )
+          PY
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add CHANGELOG.md rust/Cargo.toml rust/Cargo.lock android/version.properties fastlane/metadata/android/en-US/changelogs/
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
+              AUTH_B64=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)
+              git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push origin "HEAD:main"
+            fi
+          fi
+          echo "target_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          TARGET_SHA: ${{ steps.commit_release.outputs.target_sha }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            "${RELEASE_TAG}"
+            dist/publish/*
+            --target "${TARGET_SHA}"
+            --title "${RELEASE_TAG}"
+            --notes-file dist/RELEASE_NOTES.md
+          )
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${ARGS[@]}"
+
+  cleanup:
+    name: Cleanup
+    runs-on: ubuntu-latest
+    needs: [plan, build-native, verify-fdroid, build-android, release]
+    if: always()
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete temporary build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          IS_DRY_RUN: ${{ needs.plan.outputs.is_dry_run }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" --jq '.artifacts[] | "\(.id)\t\(.name)"')
+          if [[ -z "$ARTIFACTS" ]]; then
+            echo "No temporary artifacts to delete."
+            exit 0
+          fi
+          while IFS=$'\t' read -r id name; do
+            [[ -z "$id" ]] && continue
+            if [[ "${IS_DRY_RUN}" == "true" && ( "$name" == "unsigned-release" || "$name" == "release-plan" ) ]]; then
+              echo "Dry-run mode: preserving ${name} (#${id}) for 1-day manual inspection."
+              continue
+            fi
+            gh api -X DELETE "repos/${REPO}/actions/artifacts/${id}"
+            echo "Deleted temporary artifact ${name} (#${id})"
+          done <<< "$ARTIFACTS"

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/nytharrea/Boxvi/security/advisories/new
+    about: Privately report security or privacy vulnerabilities without exposing them publicly.
+  - name: TorBox Service & Account Support
+    url: https://torbox.app/support
+    about: For TorBox billing, account, cloud seeding, or server-side issues unrelated to the Boxvi Android client.

@@ -1,0 +1,35 @@
+# Rust build artifacts
+/rust/target/
+
+# Android / Gradle build outputs & local config
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+
+# Compiled native libraries & local release APKs (built reproducibly in CI / F-Droid)
+/android/app/src/main/jniLibs/
+/releases/
+/dist/
+/staged-native/
+
+# Signing keys & secrets (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*-base64.txt
+*.apk
+*.aab
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE & OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.iml

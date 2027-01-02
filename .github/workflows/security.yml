@@ -1,0 +1,86 @@
+name: Security Audit
+run-name: "Monthly Security Audit"
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  security-audit:
+    name: Security & Supply-Chain Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        run: |
+          rustup install --no-self-update
+          rustc --version
+
+      - name: Install audit tools
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny,cargo-audit,zizmor
+
+      - name: Run cargo-deny, cargo-audit & zizmor
+        id: audit
+        run: |
+          set +e
+          cargo deny --manifest-path rust/Cargo.toml check licenses bans sources > /tmp/deny.log 2>&1
+          DENY_RC=$?
+          cargo audit --file rust/Cargo.lock > /tmp/audit.log 2>&1
+          AUDIT_RC=$?
+          zizmor --offline --no-progress .github/workflows/ > /tmp/zizmor.log 2>&1
+          ZIZMOR_RC=$?
+          {
+            echo "deny_rc=${DENY_RC}"
+            echo "audit_rc=${AUDIT_RC}"
+            echo "zizmor_rc=${ZIZMOR_RC}"
+          } >> "$GITHUB_OUTPUT"
+          cat /tmp/deny.log
+          cat /tmp/audit.log
+          cat /tmp/zizmor.log
+
+      - name: Publish Security Audit Summary
+        env:
+          DENY_RC: ${{ steps.audit.outputs.deny_rc }}
+          AUDIT_RC: ${{ steps.audit.outputs.audit_rc }}
+          ZIZMOR_RC: ${{ steps.audit.outputs.zizmor_rc }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, sys
+
+          deny_ok = os.environ.get("DENY_RC", "1") == "0"
+          audit_ok = os.environ.get("AUDIT_RC", "1") == "0"
+          zizmor_ok = os.environ.get("ZIZMOR_RC", "1") == "0"
+
+          lines = [
+              "## 🔍 Boxvi Monthly Security & Supply-Chain Report",
+              "",
+              "| Check | Status | Details |",
+              "|---|---|---|",
+              f"| **`cargo-deny` (Licenses / Bans / Sources)** | {'✅ Pass' if deny_ok else '❌ Fail'} | GPL-3.0-or-later policy |",
+              f"| **`cargo-audit` (RustSec Advisories)** | {'✅ Pass' if audit_ok else '❌ Vulnerabilities Found'} | `rust/Cargo.lock` |",
+              f"| **`zizmor` (GitHub Actions Hardening)** | {'✅ Pass' if zizmor_ok else '❌ Findings'} | `.github/workflows/*.yml` |",
+              "",
+          ]
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with pathlib.Path(summary_path).open("a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines))
+          print("\n".join(lines))
+
+          if not deny_ok or not audit_ok or not zizmor_ok:
+              sys.exit(1)
+          PY

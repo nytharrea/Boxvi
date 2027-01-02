@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new feature, UI improvement, or TorBox workflow idea for Boxvi
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before requesting a feature, please note that Boxvi is an unofficial, independent Android client for the TorBox API — cloud-side capabilities depend on what the TorBox API provides.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the workflow or friction you are experiencing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How should this look or behave in Boxvi?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Additional Context or Screenshots
+      description: Optional mockups, references, or TorBox API endpoint links.
+    validations:
+      required: false

@@ -1,0 +1,13 @@
+# zizmor static security configuration for Boxvi GitHub Actions workflows.
+#
+# Rationale for cache-poisoning ignore on release.yml:
+# - release.yml runs strictly on maintainer-triggered workflow_dispatch or v*.*.* tags on `main`
+#   (never on pull_request / pull_request_target).
+# - GitHub Actions isolates PR branch caches from `main`'s cache scope, so untrusted forks
+#   cannot write to caches read by release.yml.
+# - Preserving Rust/Gradle/NDK caches reduces release runner consumption by ~60%.
+
+rules:
+  cache-poisoning:
+    ignore:
+      - release.yml
