@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="248" height="50" viewBox="0 0 248 50" role="img" aria-label="SUPPORT DEVELOPMENT Join TorBox Bonus Days">
+  <defs>
+    <linearGradient id="tbLightAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="246.5" height="48.5" rx="12" fill="#FFFFFF" stroke="url(#tbLightAccent)" stroke-width="1.5"/>
+  <g transform="translate(16, 14)" fill="none" stroke="url(#tbLightAccent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3l2.1 4.6L19 9.5l-3.6 3.3.9 4.9L12 15.3 7.7 17.7l.9-4.9L5 9.5l4.9-1.9L12 3z"/>
+  </g>
+  <text x="48" y="20" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.6">SUPPORT DEVELOPMENT</text>
+  <text x="48" y="36" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Join TorBox · Bonus Days</text>
+</svg>

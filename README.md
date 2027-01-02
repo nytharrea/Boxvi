@@ -74,9 +74,9 @@
   &nbsp;Native Rust Core &amp; Cloud Library
 </h3>
 
-- **Unified Torrents, Web Downloads &amp; Usenet** — Add magnets, `.torrent` files, `.nzb` files, or direct web links via in-app sheets or Android’s **Share / Magnet intent** handler.
-- **Instant cold start &amp; live speed telemetry** — Atomic Rust snapshot caching loads your Home screen immediately, paired with a live TorBox speed chart and anti-stale active transfer progress.
-- **Full item &amp; file control** — Inspect files, launch external players or M3U playlists, pause/resume/reannounce transfers, copy links, and manage RSS feeds and cloud jobs.
+- **5-crate pure-Rust engine &amp; skeleton** — Domain logic, atomic storage, networking, state orchestration, and UniFFI bindings run in native Rust (`boxvi-domain`, `boxvi-storage`, `boxvi-net`, `boxvi-engine`, `boxvi-core`) with `#![forbid(unsafe_code)]`; Kotlin handles strictly Jetpack Compose UI and Android OS glue.
+- **Unified Torrents, Web Downloads &amp; Usenet** — Add magnets, `.torrent` files, `.nzb` files, or direct web links, preview torrent file lists before adding, export `.torrent` files, and manage RSS feeds, tags, and cloud jobs.
+- **Instant cold start &amp; local phone alerts** — Atomic Rust snapshot caching opens Home immediately, while active transfers use fast lightweight polling and native local Android notifications (zero Google FCM) when cloud or device downloads finish.
 
 <h3>
   <picture>
@@ -86,7 +86,7 @@
   &nbsp;Reliable Background Device Downloader
 </h3>
 
-- **Multi-task Rust downloader** — Save files straight to `Download/Boxvi` via an Android Foreground Service with pause/resume, configurable speed limits, and live progress notifications.
+- **4-chunk parallel Range downloader** — Multi-connection Rust HTTP `Range` streaming with checkpointed pause/resume, configurable speed limits, and an Android Foreground Service saving straight to `Download/Boxvi`.
 - **MD5 integrity verification** — Verify downloaded files locally against TorBox checksums with one tap and play or share directly from the Downloads tab.
 
 <h3>
@@ -94,12 +94,12 @@
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icons/network-dark.svg" />
     <img src="docs/assets/icons/network-light.svg" width="19" height="19" align="absmiddle" alt="" />
   </picture>
-  &nbsp;Watch Addons, AI Assistant &amp; Diagnostics
+  &nbsp;20-Node CDN Selector, Watch Addons &amp; AI Assistant
 </h3>
 
+- **All 20 TorBox Hyperdrive CDN servers** — Switch download regions directly in Settings with per-node latency (`ms`) and download speed (`MB/s`) benchmarks synced to your TorBox account.
 - **Optional Stremio &amp; Nuvio addon support** — Add your own independent catalog/stream addons with zero pre-installed third-party addons and strict **API-key leak protection**.
-- **TorBox AI Assistant** — Streaming replies with conversation history, usage indicators, file attachments, and live tool status chips.
-- **CDN Speedtest &amp; Service Status** — Benchmark TorBox CDN edges directly from Settings, track transfer statistics, and monitor live node health.
+- **TorBox AI Assistant** — Streaming replies with Rust-parsed Markdown, conversation history, usage indicators, file attachments, and live tool status chips.
 
 <h3>
   <picture>
@@ -148,6 +148,18 @@ Official signed APKs are published directly on **[GitHub Releases](https://githu
 1. Tap **GitHub Releases** above (or **Add to Obtainium** to track new releases automatically).
 2. Download **`app-arm64-v8a-release.apk`** (or `app-universal-release.apk`).
 3. Tap the downloaded `.apk` file on your Android device to install.
+
+<p align="center">
+  <a href="https://torbox.app/subscription?referral=0382c6ee-3a55-4932-9911-ce72b9520ef1">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/support-torbox-dark.svg" />
+      <img src="docs/assets/badges/support-torbox-light.svg" alt="Join TorBox with Referral for Bonus Days" height="48" />
+    </picture>
+  </a>
+</p>
+<p align="center">
+  <sub>Need a TorBox subscription? Signing up via the button above or applying referral code <code>0382c6ee-3a55-4932-9911-ce72b9520ef1</code> awards bonus days to both of us and helps support Boxvi development.</sub>
+</p>
 
 ---
 
