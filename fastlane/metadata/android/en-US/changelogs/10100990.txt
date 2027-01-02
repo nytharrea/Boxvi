@@ -1,0 +1,1 @@
+• Add 20-node CDN selector, local transfer alerts, and modular Rust core
