@@ -32,6 +32,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,11 +74,6 @@ import dev.boxvi.android.viewmodel.BoxviViewModel
 import dev.boxvi.android.viewmodel.SubRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-
-private sealed interface NavViewTarget {
-    data class Tab(val tab: MainTab) : NavViewTarget
-    data class Sub(val route: SubRoute, val depth: Int) : NavViewTarget
-}
 
 class MainActivity : FragmentActivity() {
     companion object {
@@ -226,123 +223,159 @@ class MainActivity : FragmentActivity() {
                                 LoginScreen(ui = ui, vm = vm)
                             }
                             else -> {
-                                val navTarget: NavViewTarget = ui.subRoute?.let {
-                                    NavViewTarget.Sub(it, ui.subRouteStack.size)
-                                } ?: NavViewTarget.Tab(ui.activeTab)
+                                val tabStateHolder = rememberSaveableStateHolder()
+                                val homeListState = rememberLazyListState()
+                                val downloadsListState = rememberLazyListState()
+                                val watchListState = rememberLazyListState()
+                                val settingsListState = rememberLazyListState()
 
-                                // Directional M3E View Transitions + live Predictive Back finger tracking!
-                                AnimatedContent(
-                                    targetState = navTarget,
-                                    transitionSpec = {
-                                        val ease = FastOutSlowInEasing
-                                        when {
-                                            initialState is NavViewTarget.Tab && targetState is NavViewTarget.Tab -> {
-                                                val fromIdx = (initialState as NavViewTarget.Tab).tab.ordinal
-                                                val toIdx = (targetState as NavViewTarget.Tab).tab.ordinal
-                                                val forward = toIdx >= fromIdx
-                                                (slideInHorizontally(tween(260, easing = ease)) { if (forward) it / 7 else -it / 7 } +
-                                                    fadeIn(tween(220))) togetherWith
-                                                    (slideOutHorizontally(tween(180, easing = ease)) { if (forward) -it / 9 else it / 9 } +
-                                                        fadeOut(tween(160)))
-                                            }
-                                            targetState is NavViewTarget.Sub &&
-                                                (initialState !is NavViewTarget.Sub || (targetState as NavViewTarget.Sub).depth >= (initialState as NavViewTarget.Sub).depth) -> {
-                                                (slideInVertically(tween(270, easing = ease)) { it / 14 } +
-                                                    scaleIn(tween(270, easing = ease), initialScale = 0.975f) +
-                                                    fadeIn(tween(220))) togetherWith
-                                                    (scaleOut(tween(180, easing = ease), targetScale = 0.985f) +
-                                                        fadeOut(tween(160)))
-                                            }
-                                            else -> {
-                                                (scaleIn(tween(240, easing = ease), initialScale = 0.98f) +
-                                                    fadeIn(tween(210))) togetherWith
-                                                    (slideOutVertically(tween(190, easing = ease)) { it / 16 } +
-                                                        fadeOut(tween(160)))
-                                            }
-                                        }
-                                    },
-                                    label = "boxviNavTransition",
+                                val hasSubRoute = ui.subRouteStack.isNotEmpty()
+                                var lastSubRoute by remember { mutableStateOf<SubRoute?>(null) }
+                                if (ui.subRoute != null) lastSubRoute = ui.subRoute
+
+                                // Base Layer: Main 4-Tab Shell stays mounted & preserves exact scroll offsets on Back!
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
                                             val p = smoothBackProgress.coerceIn(0f, 1f)
-                                            if (p > 0.001f) {
-                                                val scale = 1f - p * 0.09f
+                                            if (hasSubRoute) {
+                                                val scale = 0.965f + (p * 0.035f)
+                                                scaleX = scale
+                                                scaleY = scale
+                                                alpha = 0.65f + (p * 0.35f)
+                                            } else if (p > 0.001f) {
+                                                val scale = 1f - p * 0.06f
                                                 val dir = if (backEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
                                                 scaleX = scale
                                                 scaleY = scale
-                                                translationX = dir * p * 26.dp.toPx()
+                                                translationX = dir * p * 18.dp.toPx()
                                                 clip = true
-                                                shape = RoundedCornerShape((p * 28f).dp)
+                                                shape = RoundedCornerShape((p * 24f).dp)
                                             }
                                         }
-                                ) { target ->
-                                    when (target) {
-                                        is NavViewTarget.Sub -> when (val sub = target.route) {
-                                            SubRoute.Stats -> StatisticsScreen(ui = ui, vm = vm)
-                                            SubRoute.AiAssistant -> AiAssistantScreen(vm = vm)
-                                            is SubRoute.Details -> DetailsScreen(kind = sub.kind, itemId = sub.id, ui = ui, vm = vm)
-                                            is SubRoute.DeviceDownloadDetail -> DeviceDownloadDetailScreen(taskId = sub.taskId, ui = ui, vm = vm)
-                                            is SubRoute.WatchDetail -> WatchDetailScreen(mediaType = sub.mediaType, imdbId = sub.imdbId, ui = ui, vm = vm)
-                                            is SubRoute.SettingsPage -> SettingsSubScreen(page = sub.page, ui = ui, vm = vm)
+                                ) {
+                                    AnimatedContent(
+                                        targetState = ui.activeTab,
+                                        transitionSpec = {
+                                            val ease = FastOutSlowInEasing
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            (slideInHorizontally(tween(240, easing = ease)) { if (forward) it / 8 else -it / 8 } +
+                                                fadeIn(tween(200))) togetherWith
+                                                (slideOutHorizontally(tween(170, easing = ease)) { if (forward) -it / 10 else it / 10 } +
+                                                    fadeOut(tween(150)))
+                                        },
+                                        label = "boxviTabTransition",
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { tab ->
+                                        tabStateHolder.SaveableStateProvider(key = tab.name) {
+                                            when (tab) {
+                                                MainTab.HOME -> HomeScreen(ui = ui, vm = vm, listState = homeListState)
+                                                MainTab.DOWNLOADS -> DownloadsScreen(ui = ui, vm = vm, listState = downloadsListState)
+                                                MainTab.WATCH -> WatchScreen(ui = ui, vm = vm, listState = watchListState)
+                                                MainTab.SETTINGS -> SettingsMainScreen(ui = ui, vm = vm, listState = settingsListState)
+                                            }
                                         }
-                                        is NavViewTarget.Tab -> when (target.tab) {
-                                            MainTab.HOME -> HomeScreen(ui = ui, vm = vm)
-                                            MainTab.DOWNLOADS -> DownloadsScreen(ui = ui, vm = vm)
-                                            MainTab.WATCH -> WatchScreen(ui = ui, vm = vm)
-                                            MainTab.SETTINGS -> SettingsMainScreen(ui = ui, vm = vm)
-                                        }
+                                    }
+
+                                    // Soft bottom gradient scrim so scrolling cards melt cleanly behind the floating dock
+                                    AnimatedVisibility(
+                                        visible = !hasSubRoute,
+                                        enter = fadeIn(tween(200)),
+                                        exit = fadeOut(tween(150)),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(108.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colorStops = arrayOf(
+                                                            0.0f to Color.Transparent,
+                                                            0.45f to c.bg.copy(alpha = 0.72f),
+                                                            1.0f to c.bg.copy(alpha = 0.96f)
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                    }
+
+                                    // Floating Connected-Pill Bottom Dock
+                                    val tabs = remember(ui.prefs.watchEnabled) {
+                                        if (ui.prefs.watchEnabled) listOf(MainTab.HOME, MainTab.DOWNLOADS, MainTab.WATCH, MainTab.SETTINGS)
+                                        else listOf(MainTab.HOME, MainTab.DOWNLOADS, MainTab.SETTINGS)
+                                    }
+                                    val hasActiveDl = remember(ui.deviceDownloads) {
+                                        ui.deviceDownloads.any { it.status == "downloading" }
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = !hasSubRoute,
+                                        enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
+                                        exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .navigationBarsPadding()
+                                    ) {
+                                        BoxviConnectedBottomDock(
+                                            tabs = tabs,
+                                            activeTab = ui.activeTab,
+                                            hasActiveDownloads = hasActiveDl,
+                                            onSelect = { vm.selectTab(it) }
+                                        )
                                     }
                                 }
 
-                                // Soft bottom gradient scrim so scrolling cards melt cleanly behind the floating dock
+                                // Overlay Layer: Sub-route stack slides above retained tabs with live Predictive Back reveal
                                 AnimatedVisibility(
-                                    visible = ui.subRoute == null,
-                                    enter = fadeIn(tween(200)),
-                                    exit = fadeOut(tween(150)),
+                                    visible = hasSubRoute,
+                                    enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeIn(tween(200)),
+                                    exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                                        fadeOut(tween(160)),
                                     modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .height(108.dp)
+                                        .fillMaxSize()
+                                        .zIndex(10f)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    colorStops = arrayOf(
-                                                        0.0f to Color.Transparent,
-                                                        0.45f to c.bg.copy(alpha = 0.72f),
-                                                        1.0f to c.bg.copy(alpha = 0.96f)
-                                                    )
-                                                )
-                                            )
-                                    )
-                                }
-
-                                // Floating Connected-Pill Bottom Dock (hidden cleanly on sub-screens & Login)
-                                val tabs = remember(ui.prefs.watchEnabled) {
-                                    if (ui.prefs.watchEnabled) listOf(MainTab.HOME, MainTab.DOWNLOADS, MainTab.WATCH, MainTab.SETTINGS)
-                                    else listOf(MainTab.HOME, MainTab.DOWNLOADS, MainTab.SETTINGS)
-                                }
-                                val hasActiveDl = remember(ui.deviceDownloads) {
-                                    ui.deviceDownloads.any { it.status == "downloading" }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = ui.subRoute == null,
-                                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(200)),
-                                    exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .navigationBarsPadding()
-                                ) {
-                                    BoxviConnectedBottomDock(
-                                        tabs = tabs,
-                                        activeTab = ui.activeTab,
-                                        hasActiveDownloads = hasActiveDl,
-                                        onSelect = { vm.selectTab(it) }
-                                    )
+                                    val activeSub = ui.subRoute ?: lastSubRoute
+                                    if (activeSub != null) {
+                                        AnimatedContent(
+                                            targetState = activeSub,
+                                            transitionSpec = {
+                                                val ease = FastOutSlowInEasing
+                                                (slideInHorizontally(tween(220, easing = ease)) { it / 6 } + fadeIn(tween(180))) togetherWith
+                                                    (fadeOut(tween(140)))
+                                            },
+                                            label = "boxviSubRouteStack",
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    val p = smoothBackProgress.coerceIn(0f, 1f)
+                                                    if (p > 0.001f) {
+                                                        val scale = 1f - p * 0.085f
+                                                        val dir = if (backEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+                                                        scaleX = scale
+                                                        scaleY = scale
+                                                        translationX = dir * p * 34.dp.toPx()
+                                                        clip = true
+                                                        shape = RoundedCornerShape((p * 28f).dp)
+                                                        shadowElevation = (p * 18f).dp.toPx()
+                                                    }
+                                                }
+                                        ) { sub ->
+                                            when (sub) {
+                                                SubRoute.Stats -> StatisticsScreen(ui = ui, vm = vm)
+                                                SubRoute.AiAssistant -> AiAssistantScreen(vm = vm)
+                                                is SubRoute.Details -> DetailsScreen(kind = sub.kind, itemId = sub.id, ui = ui, vm = vm)
+                                                is SubRoute.DeviceDownloadDetail -> DeviceDownloadDetailScreen(taskId = sub.taskId, ui = ui, vm = vm)
+                                                is SubRoute.WatchDetail -> WatchDetailScreen(mediaType = sub.mediaType, imdbId = sub.imdbId, ui = ui, vm = vm)
+                                                is SubRoute.SettingsPage -> SettingsSubScreen(page = sub.page, ui = ui, vm = vm)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -8,8 +8,9 @@
 /android/app/build/
 /android/local.properties
 
-# Compiled native libraries & local release APKs (built reproducibly in CI / F-Droid)
+# Compiled native libraries, generated UniFFI bindings & local release APKs (built reproducibly in CI / F-Droid)
 /android/app/src/main/jniLibs/
+/android/app/src/main/java/dev/boxvi/android/core/boxvi_core.kt
 /releases/
 /dist/
 /staged-native/

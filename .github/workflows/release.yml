@@ -879,11 +879,11 @@ jobs:
           lock = pathlib.Path("rust/Cargo.lock")
           lock_text = lock.read_text(encoding="utf-8")
           lock_updated, lock_count = re.subn(
-              r'(\[\[package\]\]\nname = "boxvi-core"\nversion = )"[^"]+"',
+              r'(\[\[package\]\]\nname = "(?:boxvi-domain|boxvi-storage|boxvi-net|boxvi-engine|boxvi-core)"\nversion = )"[^"]+"',
               rf'\1"{version}"',
               lock_text,
           )
-          assert lock_count == 1, f"Expected 1 workspace package in rust/Cargo.lock, got {lock_count}"
+          assert lock_count == 5, f"Expected 5 workspace packages in rust/Cargo.lock, got {lock_count}"
           lock.write_text(lock_updated, encoding="utf-8")
 
           pathlib.Path("android/version.properties").write_text(

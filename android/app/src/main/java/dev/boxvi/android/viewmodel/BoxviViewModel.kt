@@ -1,14 +1,14 @@
 package dev.boxvi.android.viewmodel
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.boxvi.android.BoxviApp
 import dev.boxvi.android.BuildConfig
 import dev.boxvi.android.core.*
-import dev.boxvi.android.data.BoxviPrefsState
-import dev.boxvi.android.data.ContinueWatchingEntry
-import dev.boxvi.android.data.UserWatchAddon
+import dev.boxvi.android.service.BoxviNotifications
+import dev.boxvi.android.service.CloudTransferCheckJobService
 import dev.boxvi.android.service.DownloadForegroundService
 import dev.boxvi.android.ui.components.MainTab
 import dev.boxvi.android.util.getAvailableStorageBytes
@@ -16,6 +16,7 @@ import dev.boxvi.android.util.getBoxviDownloadDir
 import dev.boxvi.android.util.isIgnoringBatteryOptimizations
 import dev.boxvi.android.util.launchExternalVideoPlayer
 import dev.boxvi.android.util.launchM3uPlaylist
+import dev.boxvi.android.util.openOrShareTempBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -24,18 +25,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 
 sealed interface SubRoute {
     data object Stats : SubRoute
@@ -60,11 +53,9 @@ data class AiChatMessage(
 data class SpeedTelemetryState(
     val tbDownHist: List<Float> = List(16) { 0f },
     val tbUpHist: List<Float> = List(16) { 0f },
-    val devDownHist: List<Float> = List(16) { 0f }
-) {
-    val hasNonZero: Boolean
-        get() = tbDownHist.any { it > 0.0001f } || tbUpHist.any { it > 0.0001f } || devDownHist.any { it > 0.0001f }
-}
+    val devDownHist: List<Float> = List(16) { 0f },
+    val hasNonZero: Boolean = false
+)
 
 data class AiChatState(
     val aiSessionId: String? = null,
@@ -91,6 +82,28 @@ data class UpdateCheckState(
     val errorMessage: String? = null
 )
 
+private fun defaultAppPreferences(): AppPreferences = AppPreferences(
+    palette = "default",
+    watchEnabled = true,
+    cleanTitles = false,
+    hapticsEnabled = true,
+    biometricLock = false,
+    hideInRecents = false,
+    speedLimitMbps = 0,
+    wifiOnly = true,
+    chargingOnly = false,
+    nightSchedule = false,
+    autoVerifyMd5 = true,
+    maxConcurrent = 2,
+    preferredCdn = "auto",
+    batteryBannerDismissed = false,
+    cinemetaEnabled = true,
+    phoneCloudAlerts = true,
+    phoneDeviceAlerts = true,
+    userWatchAddons = emptyList(),
+    continueWatching = emptyList()
+)
+
 data class BoxviUiState(
     val isSignedIn: Boolean = false,
     val isBootstrapping: Boolean = true,
@@ -101,14 +114,16 @@ data class BoxviUiState(
     val lastRefreshError: Boolean = false,
     val activeTab: MainTab = MainTab.HOME,
     val subRouteStack: List<SubRoute> = emptyList(),
-    val prefs: BoxviPrefsState = BoxviPrefsState(),
+    val prefs: AppPreferences = defaultAppPreferences(),
     val profile: UserProfile? = null,
+    val torboxSettings: TorboxSettingsView = parseTorboxSettings("{}"),
     val apiKeyMasked: String = "",
     val library: List<LibraryItem> = emptyList(),
     val queued: List<QueuedItem> = emptyList(),
     val deviceDownloads: List<DeviceDownloadTask> = emptyList(),
     val cloudJobs: List<CloudJob> = emptyList(),
     val rssFeeds: List<RssFeedItem> = emptyList(),
+    val rssItemsByFeed: Map<Long, List<RssEntryItem>> = emptyMap(),
     val tags: List<TagRecord> = emptyList(),
     val notifications: List<TorboxNotificationItem> = emptyList(),
     val userStats: UserStats? = null,
@@ -119,11 +134,11 @@ data class BoxviUiState(
     val oauthTrackers: List<OAuthTrackerStatus> = emptyList(),
     val hosters: List<HosterRecord> = emptyList(),
     val usenetProvider: UsenetProviderInfo? = null,
-    val speedtestServers: List<SpeedtestServer> = emptyList(),
-    val lastSpeedtestMbps: Double? = null,
+    val cdnNodes: List<CdnNode> = emptyList(),
+    val benchmarkingCdnCode: String? = null,
+    val lastCdnBenchmark: CdnBenchmarkResult? = null,
     val freeStorageBytes: Long = 0L,
     val batteryOptimizedIgnored: Boolean = true,
-    // Watch state
     val watchMovies: List<WatchCatalogItem> = emptyList(),
     val watchSeries: List<WatchCatalogItem> = emptyList(),
     val watchSearchResults: List<WatchCatalogItem>? = null,
@@ -131,14 +146,11 @@ data class BoxviUiState(
     val watchDetail: WatchDetailMeta? = null,
     val watchStreams: List<WatchStreamCandidate> = emptyList(),
     val watchLoading: Boolean = false,
-    // Login state
     val loginBusy: Boolean = false,
     val loginError: String? = null,
     val deviceAuth: DeviceAuthStart? = null,
     val deviceAuthSecondsLeft: Int = 600,
-    // Incoming shared link / magnet
     val pendingSharedInput: String? = null,
-    // Ephemeral feedback
     val toastMessage: String? = null
 ) {
     val subRoute: SubRoute? get() = subRouteStack.lastOrNull()
@@ -147,10 +159,6 @@ data class BoxviUiState(
 class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     private val engine = BoxviApp.engine
     private val vault = BoxviApp.vault
-    private val prefs = BoxviApp.prefs
-    private val cache = BoxviApp.cache
-    private val json = Json { ignoreUnknownKeys = true }
-    private val downloadLinkCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
 
     private val _ui = MutableStateFlow(BoxviUiState())
     val ui: StateFlow<BoxviUiState> = _ui.asStateFlow()
@@ -164,73 +172,62 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow(UpdateCheckState())
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
 
-    fun checkForUpdates() {
-        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
-        if (_updateState.value.isChecking) return
-        val installed = BuildConfig.VERSION_NAME.removeSuffix("-debug")
-        _updateState.update {
-            it.copy(
-                isChecking = true,
-                currentVersion = installed,
-                errorMessage = null
-            )
-        }
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.checkReleaseStatus(installed) }
-            }
-            res.onSuccess { status ->
-                _updateState.value = UpdateCheckState(
-                    isChecking = false,
-                    hasChecked = true,
-                    isUpdateAvailable = status.isUpdateAvailable,
-                    currentVersion = status.currentVersion.ifBlank { installed },
-                    latestVersion = status.latestVersion,
-                    tag = status.tag,
-                    releaseUrl = status.releaseUrl,
-                    publishedAt = status.publishedAt,
-                    changelog = status.changelog,
-                    errorMessage = null
-                )
-            }.onFailure { err ->
-                _updateState.update {
-                    it.copy(
-                        isChecking = false,
-                        hasChecked = true,
-                        errorMessage = err.message ?: "Could not check GitHub Releases"
-                    )
-                }
-            }
-        }
-    }
-
     private var devicePollJob: Job? = null
     private var liveLoopJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            prefs.stateFlow.collect { p ->
-                engine.setDownloadSpeedLimitMbps(p.speedLimitMbps)
-                _ui.update { st ->
-                    val nextTab = if (!p.watchEnabled && st.activeTab == MainTab.WATCH) MainTab.HOME else st.activeTab
-                    st.copy(prefs = p, activeTab = nextTab)
-                }
-            }
-        }
+        val loadedPrefs = runCatching { engine.loadPrefs() }.getOrElse { defaultAppPreferences() }
+        _ui.update { it.copy(prefs = loadedPrefs) }
         refreshDeviceSystemInfo()
         bootstrapSession()
+    }
+
+    private fun applyTelemetry(snap: SpeedTelemetrySnapshot) {
+        _telemetry.value = SpeedTelemetryState(
+            tbDownHist = snap.tbDownHist,
+            tbUpHist = snap.tbUpHist,
+            devDownHist = snap.devDownHist,
+            hasNonZero = snap.hasNonZero
+        )
+    }
+
+    private fun dispatchAlertsAndJobSchedule(alerts: List<TransferAlert>, hasActive: Boolean) {
+        val ctx = getApplication<Application>()
+        val st = _ui.value
+        if (st.prefs.phoneCloudAlerts) {
+            alerts.forEach { BoxviNotifications.postTransferAlert(ctx, it) }
+        }
+        CloudTransferCheckJobService.syncSchedule(
+            ctx,
+            shouldMonitor = st.isSignedIn && st.prefs.phoneCloudAlerts && hasActive
+        )
     }
 
     private fun persistSnapshotAsync() {
         val s = _ui.value
         if (!s.isSignedIn) return
         viewModelScope.launch(Dispatchers.IO) {
-            cache.save(
-                profile = s.profile,
-                library = s.library,
-                notifications = s.notifications,
-                serviceStatus = s.serviceStatus
-            )
+            runCatching {
+                engine.saveSnapshot(
+                    HomeSnapshot(
+                        profile = s.profile,
+                        library = s.library,
+                        notifications = s.notifications,
+                        serviceStatus = s.serviceStatus
+                    )
+                )
+            }
+        }
+    }
+
+    private fun updatePrefs(transform: (AppPreferences) -> AppPreferences) {
+        val next = transform(_ui.value.prefs)
+        _ui.update { st ->
+            val nextTab = if (!next.watchEnabled && st.activeTab == MainTab.WATCH) MainTab.HOME else st.activeTab
+            st.copy(prefs = next, activeTab = nextTab)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.savePrefs(next) }
         }
     }
 
@@ -248,148 +245,80 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val savedKey = vault.loadApiKey()
             if (savedKey.isNullOrBlank()) {
-                _ui.update { it.copy(isSignedIn = false, isBootstrapping = false) }
+                _ui.update { it.copy(isBootstrapping = false, isSignedIn = false) }
+                CloudTransferCheckJobService.cancel(getApplication())
                 return@launch
             }
             engine.setApiKey(savedKey)
-
-            // Load persisted DataStore prefs + local Home disk snapshot concurrently (typically <15 ms!)
-            val (savedPrefs, cachedSnap) = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val pDef = async { runCatching { prefs.stateFlow.first() }.getOrNull() }
-                    val cDef = async { cache.load() }
-                    pDef.await() to cDef.await()
-                }
-            }
-
-            if (savedPrefs != null) {
-                _ui.update { it.copy(prefs = savedPrefs) }
-            }
-
-            // FAST PATH: Instant 0ms populated Home from local snapshot (stale-while-revalidate!)
-            if (cachedSnap != null && (cachedSnap.profile != null || cachedSnap.library.isNotEmpty())) {
+            val masked = maskApiKey(savedKey)
+            val cached = withContext(Dispatchers.IO) { runCatching { engine.bootstrapSnapshot() }.getOrNull() }
+            if (cached != null && (cached.profile != null || cached.library.isNotEmpty())) {
+                val tbSettings = parseTorboxSettings(cached.profile?.settingsJson ?: "{}")
                 _ui.update {
                     it.copy(
                         isSignedIn = true,
                         isBootstrapping = false,
-                        profile = cachedSnap.profile ?: it.profile,
-                        library = cachedSnap.library,
-                        notifications = cachedSnap.notifications,
-                        serviceStatus = cachedSnap.serviceStatus ?: it.serviceStatus,
-                        apiKeyMasked = maskKey(savedKey),
-                        deviceDownloads = engine.listDeviceDownloads()
+                        profile = cached.profile,
+                        torboxSettings = tbSettings,
+                        library = cached.library,
+                        notifications = cached.notifications,
+                        serviceStatus = cached.serviceStatus,
+                        apiKeyMasked = masked
                     )
                 }
                 startLiveLoops()
-                refreshAll(bypassCache = false, showSpinner = false)
-                loadWatchCatalogIfNeeded()
+                // Silent background sync on cached cold launch so Pure Ticket does NOT drop unrequested!
+                refreshAll(bypassCache = true, showSpinner = false)
+                enrichLibraryPosters(cached.library)
                 return@launch
             }
 
-            // FIRST-RUN PATH (no snapshot yet): fetch profile + library + notifications concurrently in 1 RTT!
-            val firstLoad = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val profDef = async { runCatching { engine.verifyAndGetProfile(savedKey) } }
-                    val libDef = async { runCatching { engine.getUnifiedLibrary(false) }.getOrNull() }
-                    val notifDef = async { runCatching { engine.getNotifications() }.getOrNull() }
-                    Triple(profDef.await(), libDef.await(), notifDef.await())
-                }
+            val profileRes = withContext(Dispatchers.IO) {
+                runCatching { engine.verifyAndGetProfile(savedKey) }
             }
-            val (profRes, firstLib, firstNotifs) = firstLoad
-            profRes.onSuccess { prof ->
+            profileRes.onSuccess { prof ->
+                val syncedPrefs = runCatching { engine.loadPrefs() }.getOrElse { _ui.value.prefs }
                 _ui.update {
                     it.copy(
                         isSignedIn = true,
                         isBootstrapping = false,
                         profile = prof,
-                        library = firstLib ?: it.library,
-                        notifications = firstNotifs ?: it.notifications,
-                        apiKeyMasked = maskKey(savedKey),
-                        deviceDownloads = engine.listDeviceDownloads()
+                        torboxSettings = parseTorboxSettings(prof.settingsJson),
+                        prefs = syncedPrefs,
+                        apiKeyMasked = masked
                     )
                 }
-                persistSnapshotAsync()
                 startLiveLoops()
-                refreshSecondaryData()
-                if (firstLib != null && _ui.value.prefs.watchEnabled &&
-                    (_ui.value.prefs.cinemetaEnabled || _ui.value.prefs.userWatchAddons.any { it.enabled })
-                ) {
-                    resolveLibraryPosters(firstLib)
-                }
-                loadWatchCatalogIfNeeded()
-            }.onFailure {
-                val err = it as? BoxviException.Api
-                if (err != null && (err.status.toInt() == 401 || err.status.toInt() == 403)) {
+                refreshAll(bypassCache = true, showSpinner = false)
+            }.onFailure { err ->
+                val isAuthErr = err is BoxviException.Api && (err.status == 401.toUShort() || err.status == 403.toUShort())
+                if (isAuthErr) {
                     vault.clearApiKey()
-                    cache.clear()
-                    engine.setApiKey(null)
-                    _ui.update { s -> s.copy(isSignedIn = false, isBootstrapping = false, loginError = "Session expired. Please sign in again.") }
+                    engine.wipeSession()
+                    _ui.update {
+                        it.copy(
+                            isBootstrapping = false,
+                            isSignedIn = false,
+                            loginError = "Your TorBox session expired. Please sign in again."
+                        )
+                    }
                 } else {
-                    _ui.update { s ->
-                        s.copy(
+                    _ui.update {
+                        it.copy(
                             isSignedIn = true,
                             isBootstrapping = false,
-                            apiKeyMasked = maskKey(savedKey),
-                            toastMessage = "Offline mode — pull to refresh when connected"
+                            apiKeyMasked = masked
                         )
                     }
                     startLiveLoops()
-                }
-            }
-        }
-    }
-
-    private fun startLiveLoops() {
-        liveLoopJob?.cancel()
-        liveLoopJob = viewModelScope.launch {
-            var tick = 0
-            while (isActive) {
-                delay(1500)
-                tick++
-                val devTasks = engine.listDeviceDownloads()
-                val devSpeedMb = devTasks.filter { it.status == "downloading" }.sumOf { it.speedBytesSec } / 1_000_000f
-                val items = _ui.value.library
-                val tbDownMb = items.filter { it.isActive }.sumOf { it.downloadSpeed } / 1_000_000f
-                val tbUpMb = items.sumOf { it.uploadSpeed } / 1_000_000f
-
-                // Emit speed graph ticks ONLY when active or decaying back to flat zero (zero idle recompositions!)
-                val prevTel = _telemetry.value
-                val hasTraffic = tbDownMb > 0.0001f || tbUpMb > 0.0001f || devSpeedMb > 0.0001f
-                if (hasTraffic || prevTel.hasNonZero) {
-                    _telemetry.value = SpeedTelemetryState(
-                        tbDownHist = prevTel.tbDownHist.drop(1) + tbDownMb,
-                        tbUpHist = prevTel.tbUpHist.drop(1) + tbUpMb,
-                        devDownHist = prevTel.devDownHist.drop(1) + devSpeedMb
-                    )
-                }
-
-                // Touch _ui ONLY when device downloads or storage actually changed
-                val prevUi = _ui.value
-                val devChanged = devTasks != prevUi.deviceDownloads
-                val newFreeBytes = if (tick % 6 == 0) getAvailableStorageBytes(getApplication()) else prevUi.freeStorageBytes
-                val storageChanged = newFreeBytes != prevUi.freeStorageBytes
-                if (devChanged || storageChanged) {
-                    _ui.update { s ->
-                        s.copy(
-                            deviceDownloads = if (devChanged) devTasks else s.deviceDownloads,
-                            freeStorageBytes = newFreeBytes
-                        )
-                    }
-                }
-
-                // Auto-poll live TorBox transfers every ~6 seconds when active items or active cloud jobs exist
-                val hasActiveCloud = items.any { it.isActive } || _ui.value.cloudJobs.any {
-                    it.status == "uploading" || it.status == "preparing" || it.status == "pending"
-                }
-                if (tick % 4 == 0 && _ui.value.isSignedIn && hasActiveCloud) {
-                    refreshLibraryQuiet()
+                    refreshAll(bypassCache = false, showSpinner = false)
                 }
             }
         }
     }
 
     // =========================================================================
-    // AUTHENTICATION (API Key default + Official TorBox 6-digit Quick Sign-In)
+    // AUTHENTICATION
     // =========================================================================
 
     fun signInWithApiKey(rawKey: String) {
@@ -405,84 +334,83 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                 vault.saveApiKey(clean)
                 engine.setApiKey(clean)
                 stopDeviceAuth()
+                val syncedPrefs = runCatching { engine.loadPrefs() }.getOrElse { _ui.value.prefs }
                 _ui.update {
                     it.copy(
                         isSignedIn = true,
+                        isBootstrapping = false,
                         loginBusy = false,
                         loginError = null,
                         profile = prof,
-                        apiKeyMasked = maskKey(clean),
+                        torboxSettings = parseTorboxSettings(prof.settingsJson),
+                        prefs = syncedPrefs,
+                        apiKeyMasked = maskApiKey(clean),
                         activeTab = MainTab.HOME,
                         subRouteStack = emptyList()
                     )
                 }
+                showToast("Welcome to Boxvi, ${prof.planName}!")
                 startLiveLoops()
                 refreshAll(bypassCache = true, showSpinner = true)
-                loadWatchCatalogIfNeeded()
-                showToast("Welcome to Boxvi")
-            }.onFailure { e ->
-                _ui.update { it.copy(loginBusy = false, loginError = e.message ?: "Invalid API key") }
+            }.onFailure { err ->
+                _ui.update { it.copy(loginBusy = false, loginError = err.message ?: "Invalid API key.") }
             }
         }
     }
 
     fun startQuickSignIn() {
-        stopDeviceAuth()
+        devicePollJob?.cancel()
         viewModelScope.launch {
             _ui.update { it.copy(loginBusy = true, loginError = null) }
-            val res = withContext(Dispatchers.IO) { runCatching { engine.startDeviceAuth() } }
-            res.onSuccess { start ->
-                _ui.update { it.copy(loginBusy = false, deviceAuth = start, deviceAuthSecondsLeft = 600) }
+            val startRes = withContext(Dispatchers.IO) { runCatching { engine.startDeviceAuth() } }
+            startRes.onSuccess { info ->
+                _ui.update { it.copy(loginBusy = false, deviceAuth = info, deviceAuthSecondsLeft = 600) }
                 devicePollJob = viewModelScope.launch {
-                    var secs = 600
-                    var pollTick = 0
-                    val interval = start.intervalSecs.toInt().coerceAtLeast(5)
-                    while (isActive && secs > 0) {
+                    val intervalMs = (info.intervalSecs.toLong().coerceAtLeast(5L)) * 1000L
+                    var elapsed = 0L
+                    while (isActive && elapsed < 600_000L) {
                         delay(1000)
-                        secs--
-                        pollTick++
-                        _ui.update { it.copy(deviceAuthSecondsLeft = secs) }
-                        if (pollTick % interval == 0) {
-                            val poll = withContext(Dispatchers.IO) { runCatching { engine.pollDeviceAuth(start.deviceCode) }.getOrNull() }
-                            val approvedTok = poll?.accessToken
-                            if (poll?.status == "approved" && !approvedTok.isNullOrBlank()) {
-                                signInWithApiKey(approvedTok)
+                        elapsed += 1000
+                        _ui.update { it.copy(deviceAuthSecondsLeft = ((600_000L - elapsed) / 1000L).toInt().coerceAtLeast(0)) }
+                        if (elapsed % intervalMs == 0L) {
+                            val poll = withContext(Dispatchers.IO) {
+                                runCatching { engine.pollDeviceAuth(info.deviceCode) }.getOrNull()
+                            }
+                            val token = poll?.accessToken
+                            if (poll?.status == "approved" && !token.isNullOrBlank()) {
+                                signInWithApiKey(token)
                                 break
                             } else if (poll?.status == "expired") {
-                                _ui.update { it.copy(loginError = poll.message ?: "Code expired. Tap refresh for a new code.") }
+                                _ui.update { it.copy(loginError = poll.message ?: "Code expired. Try again.", deviceAuth = null) }
                                 break
                             }
                         }
                     }
                 }
-            }.onFailure { e ->
-                _ui.update { it.copy(loginBusy = false, loginError = e.message ?: "Could not start Quick Sign-In") }
+            }.onFailure { err ->
+                _ui.update { it.copy(loginBusy = false, loginError = err.message ?: "Could not start Quick Sign In.") }
             }
         }
     }
 
     fun stopDeviceAuth() {
         devicePollJob?.cancel()
-        devicePollJob = null
+        _ui.update { it.copy(deviceAuth = null) }
     }
 
     fun signOut() {
-        stopDeviceAuth()
+        devicePollJob?.cancel()
         liveLoopJob?.cancel()
         vault.clearApiKey()
-        cache.clear()
-        downloadLinkCache.clear()
-        engine.setApiKey(null)
+        engine.wipeSession()
+        CloudTransferCheckJobService.cancel(getApplication())
         _telemetry.value = SpeedTelemetryState()
         _aiState.value = AiChatState()
         _ui.update {
             BoxviUiState(
                 isSignedIn = false,
                 isBootstrapping = false,
-                prefs = it.prefs,
-                freeStorageBytes = it.freeStorageBytes,
-                batteryOptimizedIgnored = it.batteryOptimizedIgnored,
-                toastMessage = "Signed out (files on your phone were not touched)"
+                prefs = it.prefs
             )
         }
     }
@@ -490,7 +418,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     fun getRawApiKeyForSensitiveView(): String = vault.loadApiKey() ?: ""
 
     // =========================================================================
-    // NAVIGATION & SHARED INTENTS (Full Multi-Step Stack + Tab Back Support)
+    // NAVIGATION & SHARED INTENTS
     // =========================================================================
 
     fun selectTab(tab: MainTab) {
@@ -503,39 +431,34 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSubRoute(route: SubRoute) {
-        _ui.update { s ->
-            val nextStack = if (s.subRouteStack.lastOrNull() == route) s.subRouteStack else s.subRouteStack + route
-            s.copy(subRouteStack = nextStack)
-        }
+        _ui.update { it.copy(subRouteStack = it.subRouteStack + route) }
         when (route) {
-            is SubRoute.Stats -> loadStatistics("day")
             is SubRoute.Details -> refreshSingleItem(route.kind, route.id)
+            is SubRoute.Stats -> loadStatistics("day")
             is SubRoute.WatchDetail -> loadWatchDetail(route.mediaType, route.imdbId)
             is SubRoute.SettingsPage -> loadSettingsPageData(route.page)
+            is SubRoute.AiAssistant -> {
+                loadAiUsage()
+                loadAiConversations()
+            }
             else -> {}
         }
     }
 
     fun popSubRoute(): Boolean {
-        return if (_ui.value.subRouteStack.isNotEmpty()) {
-            _ui.update { it.copy(subRouteStack = it.subRouteStack.dropLast(1)) }
-            true
-        } else false
+        val stack = _ui.value.subRouteStack
+        if (stack.isEmpty()) return false
+        _ui.update { it.copy(subRouteStack = stack.dropLast(1)) }
+        return true
     }
 
     fun handleBackNavigation(): Boolean {
-        val st = _ui.value
-        return when {
-            st.subRouteStack.isNotEmpty() -> {
-                _ui.update { it.copy(subRouteStack = it.subRouteStack.dropLast(1)) }
-                true
-            }
-            st.activeTab != MainTab.HOME -> {
-                _ui.update { it.copy(activeTab = MainTab.HOME) }
-                true
-            }
-            else -> false
+        if (popSubRoute()) return true
+        if (_ui.value.activeTab != MainTab.HOME) {
+            _ui.update { it.copy(activeTab = MainTab.HOME) }
+            return true
         }
+        return false
     }
 
     fun handleIncomingSharedText(text: String?) {
@@ -552,13 +475,8 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(toastMessage = msg) }
     }
 
-    /**
-     * On Android 13+ (API 33+), Android/Samsung automatically displays a system clipboard popup
-     * whenever ClipData is written. Suppressing Boxvi's in-app toast on copy prevents double toasts,
-     * while preserving crisp in-app confirmation on Android 10–12 (API 29–32).
-     */
     fun showCopyToast(msg: String) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             showToast(msg)
         }
     }
@@ -568,298 +486,266 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // =========================================================================
-    // APP-WIDE UNIFIED REFRESH (Any Pull-to-Refresh Syncs Every Tab Together!)
+    // UPDATES (GITHUB FLAVOR ONLY)
+    // =========================================================================
+
+    fun checkForUpdates() {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED || _updateState.value.isChecking) return
+        val installed = BuildConfig.VERSION_NAME.removeSuffix("-debug")
+        _updateState.update { it.copy(isChecking = true, currentVersion = installed, errorMessage = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { engine.checkReleaseStatus(installed) } }
+            res.onSuccess { st ->
+                _updateState.value = UpdateCheckState(
+                    isChecking = false,
+                    hasChecked = true,
+                    isUpdateAvailable = st.isUpdateAvailable,
+                    currentVersion = st.currentVersion.ifBlank { installed },
+                    latestVersion = st.latestVersion,
+                    tag = st.tag,
+                    releaseUrl = st.releaseUrl,
+                    publishedAt = st.publishedAt,
+                    changelog = st.changelog
+                )
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        hasChecked = true,
+                        errorMessage = err.message ?: "Could not check GitHub Releases"
+                    )
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // GLOBAL REFRESH & RUST FAST ACTIVE POLLING LOOP
     // =========================================================================
 
     fun refreshEverything() {
         if (_ui.value.isRefreshing) return
+        val cycleId = _ui.value.refreshCycleId + 1
+        val prevCount = _ui.value.library.size
+
         viewModelScope.launch {
-            val startedAt = System.currentTimeMillis()
-            val prevLibKeys = _ui.value.library.map { it.kind to it.id }.toSet()
-            _ui.update { it.copy(isRefreshing = true, refreshProgress = 0.08f, lastRefreshError = false) }
-            refreshDeviceSystemInfo()
-
-            val prefsSnap = _ui.value.prefs
-            val watchAddonUrls = prefsSnap.userWatchAddons.filter { it.enabled }.map { it.manifestUrl }
-            val shouldRefreshWatch = prefsSnap.watchEnabled && (prefsSnap.cinemetaEnabled || watchAddonUrls.isNotEmpty())
-            val totalTasks = if (shouldRefreshWatch) 11 else 9
-            val doneTasks = java.util.concurrent.atomic.AtomicInteger(0)
-            fun markStep() {
-                val frac = (doneTasks.incrementAndGet().toFloat() / totalTasks.toFloat()).coerceIn(0.12f, 0.98f)
-                _ui.update { if (it.isRefreshing) it.copy(refreshProgress = frac) else it }
-            }
-
-            val result = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val profDef = async { runCatching { engine.verifyAndGetProfile(null) }.also { markStep() } }
-                    val libDef = async { runCatching { engine.getUnifiedLibrary(true) }.getOrNull().also { markStep() } }
-                    val notifsDef = async { runCatching { engine.getNotifications() }.getOrNull().also { markStep() } }
-                    val qDef = async { runCatching { engine.getQueuedDownloads() }.getOrNull().also { markStep() } }
-                    val cjDef = async { runCatching { engine.getCloudJobs() }.getOrNull().also { markStep() } }
-                    val statusDef = async { runCatching { engine.getServiceStatus() }.getOrNull().also { markStep() } }
-                    val statsDef = async { runCatching { engine.getUserStats("day") }.getOrNull().also { markStep() } }
-                    val rssDef = async { runCatching { engine.getRssFeeds() }.getOrNull().also { markStep() } }
-                    val tagsDef = async { runCatching { engine.getTags() }.getOrNull().also { markStep() } }
-                    val watchMovDef = if (shouldRefreshWatch) {
-                        async { runCatching { engine.fetchWatchCatalog("movie", null, watchAddonUrls, prefsSnap.cinemetaEnabled) }.getOrNull().also { markStep() } }
-                    } else null
-                    val watchSerDef = if (shouldRefreshWatch) {
-                        async { runCatching { engine.fetchWatchCatalog("series", null, watchAddonUrls, prefsSnap.cinemetaEnabled) }.getOrNull().also { markStep() } }
-                    } else null
-
-                    listOf(
-                        profDef.await(),
-                        libDef.await(),
-                        notifsDef.await(),
-                        qDef.await(),
-                        cjDef.await(),
-                        statusDef.await(),
-                        statsDef.await(),
-                        rssDef.await(),
-                        tagsDef.await(),
-                        watchMovDef?.await(),
-                        watchSerDef?.await()
-                    )
-                }
-            }
-
-            @Suppress("UNCHECKED_CAST")
-            val profRes = result[0] as Result<UserProfile>
-            @Suppress("UNCHECKED_CAST")
-            val lib = result[1] as List<LibraryItem>?
-            @Suppress("UNCHECKED_CAST")
-            val notifs = result[2] as List<TorboxNotificationItem>?
-            @Suppress("UNCHECKED_CAST")
-            val queued = result[3] as List<QueuedItem>?
-            @Suppress("UNCHECKED_CAST")
-            val cloudJobs = result[4] as List<CloudJob>?
-            val status = result[5] as ServiceStatus?
-            val stats = result[6] as UserStats?
-            @Suppress("UNCHECKED_CAST")
-            val rss = result[7] as List<RssFeedItem>?
-            @Suppress("UNCHECKED_CAST")
-            val tags = result[8] as List<TagRecord>?
-            @Suppress("UNCHECKED_CAST")
-            val watchMov = result[9] as List<WatchCatalogItem>?
-            @Suppress("UNCHECKED_CAST")
-            val watchSer = result[10] as List<WatchCatalogItem>?
-
-            val authErr = profRes.exceptionOrNull() as? BoxviException.Api
-            if (authErr != null && (authErr.status.toInt() == 401 || authErr.status.toInt() == 403)) {
-                vault.clearApiKey()
-                cache.clear()
-                engine.setApiKey(null)
-                _ui.update {
-                    it.copy(
-                        isRefreshing = false,
-                        refreshProgress = 0f,
-                        isSignedIn = false,
-                        loginError = "Session expired. Please sign in again."
-                    )
-                }
-                return@launch
-            }
-
-            val elapsedMs = System.currentTimeMillis() - startedAt
-            if (elapsedMs < 520L) {
-                delay(520L - elapsedMs)
-            }
-
-            val hadError = profRes.isFailure && lib == null
-            val deltaCount = if (lib != null && prevLibKeys.isNotEmpty()) {
-                lib.count { (it.kind to it.id) !in prevLibKeys }
-            } else 0
-
-            val prof = profRes.getOrNull()
-            _ui.update { s ->
-                s.copy(
-                    isRefreshing = false,
-                    refreshProgress = 1f,
-                    refreshCycleId = s.refreshCycleId + 1,
-                    lastRefreshDelta = deltaCount,
-                    lastRefreshError = hadError,
-                    profile = prof ?: s.profile,
-                    library = lib ?: s.library,
-                    notifications = notifs ?: s.notifications,
-                    queued = queued ?: s.queued,
-                    cloudJobs = cloudJobs ?: s.cloudJobs,
-                    serviceStatus = status ?: s.serviceStatus,
-                    userStats = stats ?: s.userStats,
-                    rssFeeds = rss ?: s.rssFeeds,
-                    tags = tags ?: s.tags,
-                    watchMovies = watchMov?.takeIf { it.isNotEmpty() } ?: s.watchMovies,
-                    watchSeries = watchSer?.takeIf { it.isNotEmpty() } ?: s.watchSeries,
-                    deviceDownloads = engine.listDeviceDownloads()
+            _ui.update {
+                it.copy(
+                    isRefreshing = true,
+                    refreshProgress = 0.08f,
+                    refreshCycleId = cycleId,
+                    lastRefreshError = false
                 )
             }
-            persistSnapshotAsync()
+            var hadCriticalError = false
+            var latestLibrary: List<LibraryItem> = _ui.value.library
+            try {
+                refreshDeviceSystemInfo()
+                var doneSteps = 0
+                val totalSteps = 10f
+                val stepDone: () -> Unit = {
+                    doneSteps += 1
+                    _ui.update { it.copy(refreshProgress = (doneSteps / totalSteps).coerceIn(0.12f, 0.96f)) }
+                }
 
-            if (lib != null && shouldRefreshWatch) {
-                resolveLibraryPosters(lib)
-            }
+                coroutineScope {
+                    val profileJob = async(Dispatchers.IO) {
+                        runCatching { engine.verifyAndGetProfile(null) }.also { stepDone() }
+                    }
+                    val libJob = async(Dispatchers.IO) {
+                        runCatching { engine.syncFullLibrary(true) }.also { stepDone() }
+                    }
+                    val queuedJob = async(Dispatchers.IO) {
+                        runCatching { engine.getQueuedDownloads() }.also { stepDone() }
+                    }
+                    val jobsJob = async(Dispatchers.IO) {
+                        runCatching { engine.getCloudJobs() }.also { stepDone() }
+                    }
+                    val notifJob = async(Dispatchers.IO) {
+                        runCatching { engine.getNotifications() }.also { stepDone() }
+                    }
+                    val statusJob = async(Dispatchers.IO) {
+                        runCatching { engine.getServiceStatus() }.also { stepDone() }
+                    }
+                    val rssJob = async(Dispatchers.IO) {
+                        runCatching { engine.getRssFeeds() }.also { stepDone() }
+                    }
+                    val tagsJob = async(Dispatchers.IO) {
+                        runCatching { engine.getTags() }.also { stepDone() }
+                    }
+                    val statsJob = async(Dispatchers.IO) {
+                        runCatching { engine.getUserStats("day") }.also { stepDone() }
+                    }
+                    val trackersJob = async(Dispatchers.IO) {
+                        runCatching { engine.getOauthTrackers() }.also { stepDone() }
+                    }
 
-            when (val sub = _ui.value.subRoute) {
-                is SubRoute.SettingsPage -> loadSettingsPageData(sub.page)
-                is SubRoute.Details -> refreshSingleItem(sub.kind, sub.id)
-                is SubRoute.Stats -> loadStatistics("day")
-                else -> {}
+                    val prof = profileJob.await().getOrNull()
+                    val libRes = libJob.await()
+                    val tick = libRes.getOrNull()
+                    if (libRes.isFailure) hadCriticalError = true
+                    if (tick != null) {
+                        latestLibrary = tick.library
+                        applyTelemetry(tick.telemetry)
+                        dispatchAlertsAndJobSchedule(tick.alerts, tick.hasActiveTransfers)
+                    }
+
+                    val devTasks = runCatching { engine.listDeviceDownloads() }.getOrElse { _ui.value.deviceDownloads }
+                    val syncedPrefs = runCatching { engine.loadPrefs() }.getOrElse { _ui.value.prefs }
+
+                    _ui.update { cur ->
+                        val nextProf = prof ?: cur.profile
+                        cur.copy(
+                            profile = nextProf,
+                            torboxSettings = parseTorboxSettings(nextProf?.settingsJson ?: "{}"),
+                            prefs = syncedPrefs,
+                            library = latestLibrary,
+                            queued = queuedJob.await().getOrElse { cur.queued },
+                            cloudJobs = jobsJob.await().getOrElse { cur.cloudJobs },
+                            notifications = notifJob.await().getOrElse { cur.notifications },
+                            serviceStatus = statusJob.await().getOrElse { cur.serviceStatus },
+                            rssFeeds = rssJob.await().getOrElse { cur.rssFeeds },
+                            tags = tagsJob.await().getOrElse { cur.tags },
+                            userStats = statsJob.await().getOrElse { cur.userStats },
+                            oauthTrackers = trackersJob.await().getOrElse { cur.oauthTrackers },
+                            deviceDownloads = devTasks,
+                            refreshProgress = 1f,
+                            lastRefreshDelta = latestLibrary.size - prevCount,
+                            lastRefreshError = hadCriticalError
+                        )
+                    }
+                }
+                persistSnapshotAsync()
+                enrichLibraryPosters(latestLibrary)
+                if (_ui.value.prefs.watchEnabled) loadWatchCatalogIfNeeded(force = true)
+            } finally {
+                _ui.update { it.copy(isRefreshing = false, refreshProgress = 1f) }
             }
         }
     }
-
-    // =========================================================================
-    // LIVE TORBOX DATA REFRESH (Phased Parallel: Home updates in 1 RTT!)
-    // =========================================================================
 
     fun refreshAll(bypassCache: Boolean = true, showSpinner: Boolean = true) {
         viewModelScope.launch {
             if (showSpinner) _ui.update { it.copy(isRefreshing = true) }
-
-            // Phase 1 (Parallel core Home data — never blocked by stats/status/rss/tags!)
-            val phase1 = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val profDef = async { runCatching { engine.verifyAndGetProfile(null) } }
-                    val libDef = async { runCatching { engine.getUnifiedLibrary(bypassCache) }.getOrNull() }
-                    val notifsDef = async { runCatching { engine.getNotifications() }.getOrNull() }
-                    Triple(profDef.await(), libDef.await(), notifsDef.await())
+            try {
+                val (prof, tick, q, jobs, notifs, status, rss, tags, stats, trackers) = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        val p = async { runCatching { engine.verifyAndGetProfile(null) }.getOrNull() }
+                        val l = async { runCatching { engine.syncFullLibrary(bypassCache) }.getOrNull() }
+                        val qd = async { runCatching { engine.getQueuedDownloads() }.getOrNull() }
+                        val cj = async { runCatching { engine.getCloudJobs() }.getOrNull() }
+                        val nf = async { runCatching { engine.getNotifications() }.getOrNull() }
+                        val st = async { runCatching { engine.getServiceStatus() }.getOrNull() }
+                        val rs = async { runCatching { engine.getRssFeeds() }.getOrNull() }
+                        val tg = async { runCatching { engine.getTags() }.getOrNull() }
+                        val us = async { runCatching { engine.getUserStats("day") }.getOrNull() }
+                        val tr = async { runCatching { engine.getOauthTrackers() }.getOrNull() }
+                        TenTuple(p.await(), l.await(), qd.await(), cj.await(), nf.await(), st.await(), rs.await(), tg.await(), us.await(), tr.await())
+                    }
                 }
-            }
-            val (profRes, lib, notifs) = phase1
+                val devTasks = runCatching { engine.listDeviceDownloads() }.getOrElse { _ui.value.deviceDownloads }
+                val syncedPrefs = runCatching { engine.loadPrefs() }.getOrElse { _ui.value.prefs }
 
-            // Detect revoked/expired API key even during silent background sync
-            val authErr = profRes.exceptionOrNull() as? BoxviException.Api
-            if (authErr != null && (authErr.status.toInt() == 401 || authErr.status.toInt() == 403)) {
-                vault.clearApiKey()
-                cache.clear()
-                engine.setApiKey(null)
-                _ui.update {
-                    it.copy(
-                        isRefreshing = false,
-                        isSignedIn = false,
-                        loginError = "Session expired. Please sign in again."
+                if (tick != null) {
+                    applyTelemetry(tick.telemetry)
+                    dispatchAlertsAndJobSchedule(tick.alerts, tick.hasActiveTransfers)
+                }
+
+                _ui.update { cur ->
+                    val nextProf = prof ?: cur.profile
+                    cur.copy(
+                        profile = nextProf,
+                        torboxSettings = parseTorboxSettings(nextProf?.settingsJson ?: "{}"),
+                        prefs = syncedPrefs,
+                        library = tick?.library ?: cur.library,
+                        queued = q ?: cur.queued,
+                        cloudJobs = jobs ?: cur.cloudJobs,
+                        notifications = notifs ?: cur.notifications,
+                        serviceStatus = status ?: cur.serviceStatus,
+                        rssFeeds = rss ?: cur.rssFeeds,
+                        tags = tags ?: cur.tags,
+                        userStats = stats ?: cur.userStats,
+                        oauthTrackers = trackers ?: cur.oauthTrackers,
+                        deviceDownloads = devTasks
                     )
                 }
-                return@launch
+                persistSnapshotAsync()
+                if (tick != null) enrichLibraryPosters(tick.library)
+            } finally {
+                if (showSpinner) _ui.update { it.copy(isRefreshing = false) }
             }
-
-            val prof = profRes.getOrNull()
-            _ui.update { s ->
-                s.copy(
-                    isRefreshing = false,
-                    profile = prof ?: s.profile,
-                    library = lib ?: s.library,
-                    notifications = notifs ?: s.notifications,
-                    deviceDownloads = engine.listDeviceDownloads()
-                )
-            }
-            persistSnapshotAsync()
-
-            if (lib != null && _ui.value.prefs.watchEnabled &&
-                (_ui.value.prefs.cinemetaEnabled || _ui.value.prefs.userWatchAddons.any { it.enabled })
-            ) {
-                resolveLibraryPosters(lib)
-            }
-
-            // Phase 2 (Parallel low-priority background data)
-            refreshSecondaryData()
         }
     }
 
-    private fun refreshSecondaryData() {
-        viewModelScope.launch(Dispatchers.IO) {
-            coroutineScope {
-                val qDef = async { runCatching { engine.getQueuedDownloads() }.getOrNull() }
-                val cjDef = async { runCatching { engine.getCloudJobs() }.getOrNull() }
-                val statusDef = async { runCatching { engine.getServiceStatus() }.getOrNull() }
-                val statsDef = async { runCatching { engine.getUserStats("day") }.getOrNull() }
-                val rssDef = async { runCatching { engine.getRssFeeds() }.getOrNull() }
-                val tagsDef = async { runCatching { engine.getTags() }.getOrNull() }
-
-                val q = qDef.await()
-                val cj = cjDef.await()
-                val status = statusDef.await()
-                val stats = statsDef.await()
-                val rss = rssDef.await()
-                val tags = tagsDef.await()
-
-                _ui.update { s ->
-                    s.copy(
-                        queued = q ?: s.queued,
-                        cloudJobs = cj ?: s.cloudJobs,
-                        serviceStatus = status ?: s.serviceStatus,
-                        userStats = stats ?: s.userStats,
-                        rssFeeds = rss ?: s.rssFeeds,
-                        tags = tags ?: s.tags
-                    )
+    private fun startLiveLoops() {
+        liveLoopJob?.cancel()
+        liveLoopJob = viewModelScope.launch {
+            var tickCount = 0
+            while (isActive) {
+                delay(1500)
+                val tasks = runCatching { engine.listDeviceDownloads() }.getOrElse { emptyList() }
+                if (tasks != _ui.value.deviceDownloads) {
+                    _ui.update { it.copy(deviceDownloads = tasks) }
                 }
-                if (status != null) persistSnapshotAsync()
-            }
-        }
-    }
+                applyTelemetry(engine.pushDeviceTelemetryTick())
 
-    private fun resolveLibraryPosters(
-        items: List<LibraryItem>,
-        forceRefresh: Boolean = false,
-        overrideAddonUrls: List<String>? = null,
-        overrideCinemeta: Boolean? = null
-    ) {
-        val readyVideos = items.filter { it.downloadFinished && it.files.any { f -> f.isVideo } }.take(12)
-        if (readyVideos.isEmpty()) return
-        val addonUrls = overrideAddonUrls ?: _ui.value.prefs.userWatchAddons.filter { it.enabled }.map { it.manifestUrl }
-        val cinemeta = overrideCinemeta ?: _ui.value.prefs.cinemetaEnabled
-        if (!cinemeta && addonUrls.isEmpty()) return
-
-        viewModelScope.launch(Dispatchers.IO) {
-            if (forceRefresh) {
-                _ui.update { it.copy(libraryPosters = emptyMap()) }
-            }
-            val current = if (forceRefresh) mutableMapOf() else _ui.value.libraryPosters.toMutableMap()
-            for (item in readyVideos) {
-                if (current.containsKey(item.id)) continue
-                val rawClean = item.cleanTitle
-                    .replace(Regex("\\s*\\(\\d{4}\\)"), "")
-                    .replace(Regex("\\s*·\\s*S\\d+E\\d+.*$"), "")
-                    .replace(Regex("(?i)\\bS\\d{1,2}\\b.*$"), "")
-                    .trim()
-                if (rawClean.length < 2) continue
-                val isLikelySeries = item.files.count { it.isVideo } >= 3 ||
-                    Regex("(?i)\\bS\\d{1,2}").containsMatchIn(item.name)
-                val primaryType = if (isLikelySeries) "series" else "movie"
-                val fallbackType = if (isLikelySeries) "movie" else "series"
-                val hit = runCatching { engine.fetchWatchCatalog(primaryType, rawClean, addonUrls, cinemeta) }
-                    .getOrDefault(emptyList()).firstOrNull()
-                    ?: runCatching { engine.fetchWatchCatalog(fallbackType, rawClean, addonUrls, cinemeta) }
-                        .getOrDefault(emptyList()).firstOrNull()
-                if (hit != null) {
-                    current[item.id] = hit
-                    _ui.update { it.copy(libraryPosters = current.toMap()) }
+                tickCount++
+                val hasActive = _ui.value.library.any { it.isActive }
+                val detailRoute = _ui.value.subRoute as? SubRoute.Details
+                val pollEvery = if (hasActive || detailRoute != null) 3 else 14 // ~4.5s active, ~21s idle
+                if (tickCount % pollEvery == 0 && _ui.value.isSignedIn && !_ui.value.isRefreshing) {
+                    if (detailRoute != null) {
+                        val updated = withContext(Dispatchers.IO) {
+                            runCatching { engine.getItemDetail(detailRoute.kind, detailRoute.id) }.getOrNull()
+                        }
+                        if (updated != null) {
+                            _ui.update { cur ->
+                                val exists = cur.library.any { it.kind == updated.kind && it.id == updated.id }
+                                cur.copy(
+                                    library = if (exists) {
+                                        cur.library.map { if (it.kind == updated.kind && it.id == updated.id) updated else it }
+                                    } else {
+                                        listOf(updated) + cur.library
+                                    }
+                                )
+                            }
+                        }
+                    } else if (hasActive) {
+                        val tick = withContext(Dispatchers.IO) {
+                            runCatching { engine.pollActiveTick() }.getOrNull()
+                        }
+                        if (tick != null) {
+                            applyTelemetry(tick.telemetry)
+                            dispatchAlertsAndJobSchedule(tick.alerts, tick.hasActiveTransfers)
+                            _ui.update { it.copy(library = tick.library) }
+                        }
+                    } else {
+                        val tick = withContext(Dispatchers.IO) {
+                            runCatching { engine.syncFullLibrary(false) }.getOrNull()
+                        }
+                        if (tick != null) {
+                            applyTelemetry(tick.telemetry)
+                            dispatchAlertsAndJobSchedule(tick.alerts, tick.hasActiveTransfers)
+                            _ui.update { it.copy(library = tick.library) }
+                            persistSnapshotAsync()
+                        }
+                    }
                 }
-            }
-        }
-    }
-
-    private fun refreshLibraryQuiet() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val lib = runCatching { engine.getUnifiedLibrary(true) }.getOrNull()
-            val cj = runCatching { engine.getCloudJobs() }.getOrNull()
-            _ui.update { s ->
-                s.copy(
-                    library = lib ?: s.library,
-                    cloudJobs = cj ?: s.cloudJobs
-                )
             }
         }
     }
 
     fun refreshSingleItem(kind: ItemKind, id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { engine.getItemDetail(kind, id) }.onSuccess { fresh ->
-                _ui.update { s ->
-                    val updated = s.library.map { if (it.id == fresh.id && it.kind == fresh.kind) fresh else it }
-                    s.copy(library = if (updated.any { it.id == fresh.id && it.kind == fresh.kind }) updated else listOf(fresh) + updated)
+            runCatching { engine.getItemDetail(kind, id) }.onSuccess { updated ->
+                _ui.update { cur ->
+                    val exists = cur.library.any { it.kind == kind && it.id == id }
+                    cur.copy(
+                        library = if (exists) cur.library.map { if (it.kind == kind && it.id == id) updated else it }
+                        else listOf(updated) + cur.library
+                    )
                 }
             }
-            refreshCloudJobs()
         }
     }
 
@@ -873,43 +759,73 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadStatistics(grouping: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            coroutineScope {
-                val uDef = async { runCatching { engine.getUserStats(grouping) }.getOrNull() }
-                val stDef = async { runCatching { engine.getSpeedtestServers() }.getOrNull() }
-                val u = uDef.await()
-                val st = stDef.await()
-                _ui.update { s ->
-                    s.copy(
-                        userStats = u ?: s.userStats,
-                        speedtestServers = st ?: s.speedtestServers
+            runCatching { engine.getUserStats(grouping) }.onSuccess { s ->
+                _ui.update { it.copy(userStats = s) }
+            }
+        }
+    }
+
+    // =========================================================================
+    // CDN SELECTION & LIVE BENCHMARKING (20 TorBox Hyperdrive Nodes)
+    // =========================================================================
+
+    fun loadCdnNodes(forceRefresh: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.getCdnNodes(forceRefresh) }.onSuccess { nodes ->
+                _ui.update { it.copy(cdnNodes = nodes) }
+            }
+        }
+    }
+
+    fun selectCdn(regionCode: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { engine.selectCdn(regionCode) } }
+            res.onSuccess {
+                val syncedPrefs = runCatching { engine.loadPrefs() }.getOrElse { _ui.value.prefs }
+                _ui.update { it.copy(prefs = syncedPrefs) }
+                val prof = withContext(Dispatchers.IO) { runCatching { engine.verifyAndGetProfile(null) }.getOrNull() }
+                if (prof != null) {
+                    _ui.update { it.copy(profile = prof, torboxSettings = parseTorboxSettings(prof.settingsJson)) }
+                }
+                showToast("Download server set to ${cdnDisplayLabel(regionCode)}")
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not switch download server")
+            }
+        }
+    }
+
+    fun benchmarkCdn(regionCode: String) {
+        if (_ui.value.benchmarkingCdnCode != null) return
+        val norm = normalizeCdnCode(regionCode)
+        viewModelScope.launch {
+            _ui.update { it.copy(benchmarkingCdnCode = norm) }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.benchmarkCdn(norm) } }
+            res.onSuccess { bench ->
+                val nodes = withContext(Dispatchers.IO) { runCatching { engine.getCdnNodes(false) }.getOrNull() }
+                _ui.update {
+                    it.copy(
+                        benchmarkingCdnCode = null,
+                        lastCdnBenchmark = bench,
+                        cdnNodes = nodes ?: it.cdnNodes
                     )
                 }
-            }
-        }
-    }
-
-    fun runSpeedTest() {
-        viewModelScope.launch {
-            showToast("Testing TorBox edge speed...")
-            val mbps = withContext(Dispatchers.IO) {
-                val srvs = _ui.value.speedtestServers.ifEmpty {
-                    runCatching { engine.getSpeedtestServers() }.getOrDefault(emptyList())
-                }
-                val url = srvs.firstOrNull()?.testUrl ?: return@withContext null
-                runCatching { engine.runCdnSpeedtest(url) }.getOrNull()
-            }
-            if (mbps != null) {
-                _ui.update { it.copy(lastSpeedtestMbps = mbps) }
-                showToast(String.format(java.util.Locale.US, "Edge speed: %.1f MB/s", mbps))
-            } else {
-                showToast("Speed test unavailable right now")
+                showToast("${bench.name}: ${bench.pingMs} ms · ${formatDecimal(bench.speedMbps, 1)} MB/s")
+            }.onFailure { err ->
+                _ui.update { it.copy(benchmarkingCdnCode = null) }
+                showToast(err.message ?: "Speedtest failed")
             }
         }
     }
 
     // =========================================================================
-    // SMART ADD, ITEM ACTIONS, STREAMING, DEVICE DOWNLOADS, CLOUD TRANSFERS
+    // LIBRARY ADD, PREVIEW, SEARCH, CONTROL, EXPORT & PLAYBACK
     // =========================================================================
+
+    suspend fun previewTorrentInfo(hashOrMagnet: String): TorrentPreviewInfo? =
+        withContext(Dispatchers.IO) { runCatching { engine.getTorrentInfo(hashOrMagnet) }.getOrNull() }
+
+    suspend fun searchServerDownloads(query: String): List<LibraryItem> =
+        withContext(Dispatchers.IO) { runCatching { engine.searchDownloads(query, null) }.getOrDefault(emptyList()) }
 
     fun addMagnetOrLink(
         input: ParsedInputItem,
@@ -939,7 +855,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { msg ->
                 showToast(msg)
-                refreshAll(bypassCache = true)
+                refreshAll(bypassCache = true, showSpinner = false)
                 if (alsoDownloadToDevice) {
                     val needle = input.cacheHash?.lowercase()
                     val latest = withContext(Dispatchers.IO) {
@@ -952,9 +868,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                         startDeviceDownload(matched, targetFile)
                     }
                 }
-            }.onFailure { e ->
-                showToast(e.message ?: "Failed to add item")
-            }
+            }.onFailure { e -> showToast(e.message ?: "Could not add link") }
         }
     }
 
@@ -979,104 +893,74 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { msg ->
                 showToast(msg)
-                refreshAll(bypassCache = true)
-            }.onFailure { e ->
-                showToast(e.message ?: "Upload failed")
-            }
+                refreshAll(bypassCache = true, showSpinner = false)
+            }.onFailure { e -> showToast(e.message ?: "Upload failed") }
         }
     }
 
     suspend fun checkHashesCached(kind: ItemKind, hashes: List<String>): Set<String> =
-        withContext(Dispatchers.IO) {
-            runCatching { engine.checkCached(kind, hashes).toSet() }.getOrDefault(emptySet())
-        }
+        withContext(Dispatchers.IO) { runCatching { engine.checkCached(kind, hashes).toSet() }.getOrDefault(emptySet()) }
 
     fun controlItem(kind: ItemKind, id: Long, operation: String) {
+        val prevLib = _ui.value.library
+        if (operation == "delete") {
+            _ui.update { it.copy(library = it.library.filterNot { x -> x.kind == kind && x.id == id }) }
+            if ((_ui.value.subRoute as? SubRoute.Details)?.id == id) popSubRoute()
+        }
         viewModelScope.launch {
-            val prevLib = _ui.value.library
-            if (operation == "delete") {
-                if ((_ui.value.subRoute as? SubRoute.Details)?.id == id) {
-                    popSubRoute()
-                }
-                _ui.update { s -> s.copy(library = s.library.filterNot { it.id == id && it.kind == kind }) }
-                persistSnapshotAsync()
-                showToast("Removed from TorBox")
-            } else if (operation == "pause" || operation == "resume") {
-                val activeNext = operation == "resume"
-                _ui.update { s ->
-                    s.copy(
-                        library = s.library.map {
-                            if (it.id == id && it.kind == kind) it.copy(isActive = activeNext) else it
-                        }
-                    )
-                }
-            }
             val res = withContext(Dispatchers.IO) { runCatching { engine.controlItem(kind, id, operation) } }
             res.onSuccess { msg ->
-                if (operation != "delete") {
-                    showToast(msg)
-                    refreshSingleItem(kind, id)
-                }
-            }.onFailure { e ->
-                _ui.update { it.copy(library = prevLib) }
+                showToast(msg)
+                if (operation != "delete") refreshSingleItem(kind, id)
                 persistSnapshotAsync()
+            }.onFailure { e ->
+                if (operation == "delete") _ui.update { it.copy(library = prevLib) }
                 showToast(e.message ?: "Action failed")
             }
         }
     }
 
     fun controlQueued(queuedId: Long, operation: String) {
+        val prev = _ui.value.queued
+        _ui.update { it.copy(queued = it.queued.filterNot { q -> q.id == queuedId }) }
         viewModelScope.launch {
-            val prevQueued = _ui.value.queued
-            if (operation == "delete") {
-                _ui.update { s -> s.copy(queued = s.queued.filterNot { it.id == queuedId }) }
-                showToast("Removed from queue")
-            }
             val res = withContext(Dispatchers.IO) { runCatching { engine.controlQueued(queuedId, operation) } }
             res.onSuccess { msg ->
-                if (operation != "delete") {
-                    showToast(msg)
-                    refreshAll(bypassCache = true, showSpinner = false)
-                }
+                showToast(msg)
+                refreshAll(bypassCache = true, showSpinner = false)
             }.onFailure { e ->
-                _ui.update { it.copy(queued = prevQueued) }
+                _ui.update { it.copy(queued = prev) }
                 showToast(e.message ?: "Queue action failed")
             }
         }
     }
 
     fun toggleAirlock(item: LibraryItem) {
+        val target = !item.airlocked
+        _ui.update { cur ->
+            cur.copy(library = cur.library.map { if (it.kind == item.kind && it.id == item.id) it.copy(airlocked = target) else it })
+        }
         viewModelScope.launch {
-            val next = !item.airlocked
-            val prevLib = _ui.value.library
-            _ui.update { s ->
-                s.copy(
-                    library = s.library.map {
-                        if (it.id == item.id && it.kind == item.kind) it.copy(airlocked = next) else it
-                    }
-                )
-            }
-            persistSnapshotAsync()
-            showToast(if (next) "Protected with Airlock" else "Airlock removed")
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.editItem(item.kind, item.id, null, null, next) }
-            }
-            res.onFailure { e ->
-                _ui.update { it.copy(library = prevLib) }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.editItem(item.kind, item.id, null, null, target) } }
+            res.onSuccess {
+                showToast(if (target) "Airlock protected" else "Airlock removed")
                 persistSnapshotAsync()
-                showToast(e.message ?: "Failed to update Airlock")
+            }.onFailure { e ->
+                _ui.update { cur ->
+                    cur.copy(library = cur.library.map { if (it.kind == item.kind && it.id == item.id) it.copy(airlocked = !target) else it })
+                }
+                showToast(e.message ?: "Could not update Airlock")
             }
         }
     }
 
     fun renameItem(item: LibraryItem, newName: String) {
-        if (newName.isBlank()) return
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.editItem(item.kind, item.id, newName.trim(), null, null) }
-            }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.editItem(item.kind, item.id, trimmed, null, null) } }
             res.onSuccess {
-                showToast("Renamed")
+                showToast("Item renamed")
                 refreshSingleItem(item.kind, item.id)
             }.onFailure { e -> showToast(e.message ?: "Rename failed") }
         }
@@ -1084,13 +968,11 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateItemTags(item: LibraryItem, tags: List<String>) {
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.editItem(item.kind, item.id, null, tags, null) }
-            }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.editItem(item.kind, item.id, null, tags, null) } }
             res.onSuccess {
-                showToast("Tags updated")
+                showToast("Tags saved")
                 refreshSingleItem(item.kind, item.id)
-            }.onFailure { e -> showToast(e.message ?: "Tag update failed") }
+            }.onFailure { e -> showToast(e.message ?: "Could not save tags") }
         }
     }
 
@@ -1099,50 +981,69 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             val res = withContext(Dispatchers.IO) {
                 runCatching { engine.reportItem(item.kind, item.id, reason, comment.ifBlank { null }) }
             }
-            res.onSuccess { showToast(it) }.onFailure { e -> showToast(e.message ?: "Report failed") }
+            res.onSuccess { showToast(it) }.onFailure { showToast(it.message ?: "Report failed") }
+        }
+    }
+
+    fun exportTorrentFile(item: LibraryItem) {
+        viewModelScope.launch {
+            showToast("Generating .torrent file...")
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val magnet = runCatching { engine.exportTorrentMagnet(item.id) }.getOrNull()
+                        ?.takeIf { it.startsWith("magnet:?") }
+                        ?: "magnet:?xt=urn:btih:${item.hash}"
+                    engine.magnetToTorrentFile(magnet)
+                }
+            }
+            res.onSuccess { bytes ->
+                val baseName = (if (item.cleanTitle.isNotBlank()) item.cleanTitle else item.name).take(60)
+                openOrShareTempBytes(
+                    context = getApplication(),
+                    fileName = "$baseName.torrent",
+                    mimeType = "application/x-bittorrent",
+                    bytes = bytes,
+                    chooserTitle = "Export .torrent"
+                )
+            }.onFailure { e -> showToast(e.message ?: "Could not export .torrent file") }
         }
     }
 
     fun playLibraryFile(item: LibraryItem, file: LibraryFile) {
         viewModelScope.launch {
-            showToast("Preparing stream...")
-            val link = withContext(Dispatchers.IO) {
-                runCatching { engine.requestDownloadLink(item.kind, item.id, file.id, false, false, true) }.getOrNull()
-            }
-            if (link != null) {
-                val posterMeta = _ui.value.libraryPosters[item.id]
+            val url = fetchDownloadLink(item.kind, item.id, file.id, zip = false)
+            if (url != null) {
+                val poster = _ui.value.libraryPosters[item.id]?.posterUrl.orEmpty()
                 recordContinueWatching(
                     ContinueWatchingEntry(
-                        id = "lib-${item.id}-${file.id}",
-                        title = posterMeta?.title?.takeIf { it.isNotBlank() }
-                            ?: if (_ui.value.prefs.cleanTitles) item.cleanTitle else file.shortName,
-                        subtitle = item.badges.take(2).joinToString(" · ").ifEmpty { "Ready in Library" },
-                        posterUrl = posterMeta?.posterUrl.orEmpty(),
-                        mediaType = posterMeta?.mediaType ?: "movie",
-                        imdbId = posterMeta?.imdbId.orEmpty(),
+                        id = "${item.kind}-${item.id}-${file.id}",
+                        title = item.cleanTitle.ifBlank { item.name },
+                        subtitle = file.shortName,
+                        posterUrl = poster,
+                        progress = 0.2f,
+                        mediaType = "movie",
+                        imdbId = _ui.value.libraryPosters[item.id]?.imdbId.orEmpty(),
                         itemId = item.id,
                         fileId = file.id
                     )
                 )
-                launchExternalVideoPlayer(getApplication(), link, file.shortName)
+                launchExternalVideoPlayer(getApplication(), url, file.shortName)
             } else {
-                showToast("Could not get stream link")
+                showToast("Could not create stream link")
             }
         }
     }
 
     fun playSelectedFilesAsM3u(item: LibraryItem, files: List<LibraryFile>) {
         viewModelScope.launch {
-            showToast("Building playlist...")
-            val links = withContext(Dispatchers.IO) {
-                runCatching { engine.requestBatchDownloadLinks(item.kind, item.id, files.map { it.id }) }
-                    .getOrDefault(emptyList())
-            }
-            if (links.isNotEmpty()) {
-                val pairs = files.zip(links).map { (f, url) -> f.shortName to url }
-                launchM3uPlaylist(getApplication(), pairs)
+            val ordered = files.sortedBy { it.shortName }
+            val links = fetchBatchDownloadLinks(item.kind, item.id, ordered.map { it.id })
+            val byId = links.associateBy { it.fileId }
+            val entries = ordered.mapNotNull { f -> byId[f.id]?.url?.let { f.shortName to it } }
+            if (entries.isNotEmpty()) {
+                launchM3uPlaylist(getApplication(), entries)
             } else {
-                showToast("Could not generate playlist links")
+                showToast("Could not generate playlist")
             }
         }
     }
@@ -1151,76 +1052,61 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         kind: ItemKind,
         itemId: Long,
         fileId: Long?,
-        zip: Boolean = false,
+        zip: Boolean,
         permalink: Boolean = false
-    ): String? {
-        val cacheKey = "${kind.name}:$itemId:${fileId ?: -1}:$zip:$permalink"
-        val now = System.currentTimeMillis()
-        downloadLinkCache[cacheKey]?.let { (ts, cachedUrl) ->
-            if (now - ts < 240_000L) return cachedUrl
-        }
-        return withContext(Dispatchers.IO) {
-            runCatching { engine.requestDownloadLink(kind, itemId, fileId, zip, permalink, true) }
-                .getOrNull()
-                ?.also { fresh -> downloadLinkCache[cacheKey] = now to fresh }
-        }
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching { engine.requestDownloadLink(kind, itemId, fileId, zip, permalink, true) }.getOrNull()
+    }
+
+    suspend fun fetchBatchDownloadLinks(
+        kind: ItemKind,
+        itemId: Long,
+        fileIds: List<Long>
+    ): List<BatchDownloadLink> = withContext(Dispatchers.IO) {
+        runCatching { engine.requestBatchDownloadLinks(kind, itemId, fileIds) }.getOrDefault(emptyList())
     }
 
     suspend fun fetchBatchLinks(kind: ItemKind, itemId: Long, fileIds: List<Long>): List<String> =
-        withContext(Dispatchers.IO) {
-            runCatching { engine.requestBatchDownloadLinks(kind, itemId, fileIds) }.getOrDefault(emptyList())
-        }
+        fetchBatchDownloadLinks(kind, itemId, fileIds).map { it.url }
 
-    suspend fun fetchExportMagnet(torrentId: Long): String? {
-        val local = _ui.value.library.firstOrNull { it.kind == ItemKind.TORRENT && it.id == torrentId }
-        if (local != null && local.hash.isNotBlank()) {
-            val dn = android.net.Uri.encode(local.name)
-            val tr = local.tracker
-                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("udp://") }
-                ?.let { "&tr=${android.net.Uri.encode(it)}" }
-                .orEmpty()
-            return "magnet:?xt=urn:btih:${local.hash}&dn=$dn$tr"
-        }
-        return withContext(Dispatchers.IO) {
-            runCatching { engine.exportTorrentMagnet(torrentId) }.getOrNull()
-        }
-    }
+    suspend fun fetchExportMagnet(torrentId: Long): String? =
+        withContext(Dispatchers.IO) { runCatching { engine.exportTorrentMagnet(torrentId) }.getOrNull() }
 
     suspend fun fetchHlsStream(
         kind: ItemKind,
         itemId: Long,
         fileId: Long,
-        audioIdx: Int = 0,
-        subIdx: Int? = null,
-        resIdx: Int? = null,
+        audioIndex: Int = 0,
+        subtitleIndex: Int? = null,
+        resolutionIndex: Int? = null,
         scrobble: Boolean = true
     ): Result<HlsStreamResult> = withContext(Dispatchers.IO) {
-        runCatching { engine.createHlsStream(kind, itemId, fileId, audioIdx, subIdx, resIdx, scrobble) }
+        runCatching {
+            engine.createHlsStream(kind, itemId, fileId, audioIndex, subtitleIndex, resolutionIndex, scrobble)
+        }
     }
+
+    // =========================================================================
+    // RUST MULTIPART DEVICE DOWNLOADER & CLOUD INTEGRATIONS
+    // =========================================================================
 
     fun startDeviceDownload(item: LibraryItem, file: LibraryFile?) {
         val ctx = getApplication<Application>()
-        val dir = getBoxviDownloadDir(ctx).absolutePath
-        val name = file?.shortName ?: "${item.name}.zip"
+        val destDir = getBoxviDownloadDir(ctx).absolutePath
+        val name = file?.shortName ?: "${item.cleanTitle.ifBlank { item.name }}.zip"
         val size = file?.sizeBytes ?: item.sizeBytes
         val fid = file?.id ?: 0L
-        runCatching {
-            engine.enqueueDeviceDownload(
-                item.kind,
-                item.id,
-                fid,
-                name,
-                size,
-                dir,
-                file?.md5,
-                null
-            )
-        }.onSuccess {
-            DownloadForegroundService.start(ctx)
-            _ui.update { it.copy(deviceDownloads = engine.listDeviceDownloads()) }
-            showToast("Downloading to device")
-        }.onFailure { e ->
-            showToast(e.message ?: "Download failed to start")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    engine.enqueueDeviceDownload(item.kind, item.id, fid, name, size, destDir, file?.md5, null)
+                }
+            }
+            res.onSuccess {
+                DownloadForegroundService.start(ctx)
+                _ui.update { it.copy(deviceDownloads = engine.listDeviceDownloads()) }
+                showToast("Downloading $name")
+            }.onFailure { e -> showToast(e.message ?: "Download failed to start") }
         }
     }
 
@@ -1238,14 +1124,12 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseAllDeviceDownloads() {
         engine.pauseAllDeviceDownloads()
         _ui.update { it.copy(deviceDownloads = engine.listDeviceDownloads()) }
-        showToast("Paused all device downloads")
     }
 
     fun resumeAllDeviceDownloads() {
         engine.resumeAllDeviceDownloads()
         DownloadForegroundService.start(getApplication())
         _ui.update { it.copy(deviceDownloads = engine.listDeviceDownloads()) }
-        showToast("Resumed device downloads")
     }
 
     fun removeDeviceDownloadFromList(id: String) {
@@ -1257,31 +1141,32 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCompletedDownloadsFromList() {
         engine.clearCompletedDeviceDownloads()
         _ui.update { it.copy(deviceDownloads = engine.listDeviceDownloads()) }
-        showToast("Cleared list (files kept on device)")
+        showToast("Cleared completed entries")
     }
 
     fun verifyDownloadedFileMd5(task: DeviceDownloadTask) {
         viewModelScope.launch {
             showToast("Verifying file integrity...")
-            val hash = withContext(Dispatchers.IO) {
-                runCatching { engine.verifyLocalFileMd5(task.destPath) }.getOrNull()
-            }
+            val hash = withContext(Dispatchers.IO) { runCatching { engine.verifyLocalFileMd5(task.destPath) }.getOrNull() }
             if (hash == null) {
-                showToast("File not found on storage")
-            } else if (!task.expectedMd5.isNullOrBlank()) {
-                val match = hash.equals(task.expectedMd5, ignoreCase = true)
-                showToast(if (match) "Verified intact (MD5 matches)" else "Checksum mismatch — file may be incomplete")
-            } else {
-                showToast("MD5: ${hash.take(12)}...")
+                showToast("Could not read local file")
+                return@launch
             }
+            val expected = task.expectedMd5
+            val ok = expected.isNullOrBlank() || hash.equals(expected, ignoreCase = true)
+            _ui.update { cur ->
+                cur.copy(deviceDownloads = cur.deviceDownloads.map { if (it.id == task.id) it.copy(verifiedOk = ok) else it })
+            }
+            showToast(if (ok) "MD5 Verified ✓" else "MD5 mismatch — file may be corrupted")
         }
     }
 
     fun sendToCloud(provider: String, item: LibraryItem, fileId: Long? = null, zip: Boolean = false) {
+        val tb = _ui.value.torboxSettings
         val tok = when (provider.lowercase()) {
-            "gofile" -> _ui.value.prefs.gofileToken.ifBlank { null }
-            "pixeldrain" -> _ui.value.prefs.pixeldrainToken.ifBlank { null }
-            "1fichier" -> _ui.value.prefs.oneFichierToken.ifBlank { null }
+            "gofile" -> tb.gofileApiKey.ifBlank { null }
+            "pixeldrain" -> tb.pixeldrainApiKey.ifBlank { null }
+            "1fichier", "onefichier" -> tb.onefichierApiKey.ifBlank { null }
             else -> null
         }
         viewModelScope.launch {
@@ -1291,43 +1176,52 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { msg ->
                 showToast(msg)
                 refreshCloudJobs()
-            }.onFailure { e -> showToast(e.message ?: "Cloud upload failed") }
+            }.onFailure { e -> showToast(e.message ?: "Cloud transfer failed") }
         }
     }
 
     fun cancelCloudJob(jobId: Long) {
+        val prev = _ui.value.cloudJobs
+        _ui.update { it.copy(cloudJobs = it.cloudJobs.filterNot { j -> j.id == jobId }) }
         viewModelScope.launch {
-            val prevJobs = _ui.value.cloudJobs
-            _ui.update { s -> s.copy(cloudJobs = s.cloudJobs.filterNot { it.id == jobId }) }
-            showToast("Cloud job cancelled")
             val res = withContext(Dispatchers.IO) { runCatching { engine.cancelCloudJob(jobId) } }
-            res.onFailure { e ->
-                _ui.update { it.copy(cloudJobs = prevJobs) }
-                showToast(e.message ?: "Could not cancel job")
+            res.onSuccess { showToast(it) }.onFailure { e ->
+                _ui.update { it.copy(cloudJobs = prev) }
+                showToast(e.message ?: "Could not cancel cloud job")
             }
         }
     }
 
     // =========================================================================
-    // WATCH (FULL STREMIO & NUVIO ADDON PROTOCOL: CATALOG + META + STREAM)
+    // WATCH CATALOG, DETAILS & ADDONS (STRICT ZERO API-KEY ISOLATION)
     // =========================================================================
 
-    private fun reloadWatchSources(
-        overrideAddonUrls: List<String>? = null,
-        overrideCinemeta: Boolean? = null
-    ) {
-        val urls = overrideAddonUrls ?: _ui.value.prefs.userWatchAddons.filter { it.enabled }.map { it.manifestUrl }
-        val cinemeta = overrideCinemeta ?: _ui.value.prefs.cinemetaEnabled
-        _ui.update { it.copy(watchMovies = emptyList(), watchSeries = emptyList(), watchSearchResults = null) }
-        loadWatchCatalogIfNeeded(force = true, overrideAddonUrls = urls, overrideCinemeta = cinemeta)
-        if (_ui.value.library.isNotEmpty()) {
-            resolveLibraryPosters(
-                items = _ui.value.library,
-                forceRefresh = true,
-                overrideAddonUrls = urls,
-                overrideCinemeta = cinemeta
-            )
+    private fun enrichLibraryPosters(items: List<LibraryItem>, force: Boolean = false) {
+        val st = _ui.value
+        val addonUrls = st.prefs.userWatchAddons.filter { it.enabled }.map { it.manifestUrl }
+        val cinemeta = st.prefs.cinemetaEnabled
+        if (!cinemeta && addonUrls.isEmpty()) return
+        val existing = if (force) emptyMap() else st.libraryPosters
+        val candidates = items.filter { it.downloadFinished && it.files.any { f -> f.isVideo } && !existing.containsKey(it.id) }.take(12)
+        if (candidates.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updates = mutableMapOf<Long, WatchCatalogItem>()
+            for (item in candidates) {
+                val query = item.cleanTitle.ifBlank { item.name }.take(40)
+                val hit = runCatching { engine.fetchWatchCatalog("movie", query, addonUrls, cinemeta).firstOrNull() }.getOrNull()
+                    ?: runCatching { engine.fetchWatchCatalog("series", query, addonUrls, cinemeta).firstOrNull() }.getOrNull()
+                if (hit != null) updates[item.id] = hit
+            }
+            if (updates.isNotEmpty()) {
+                _ui.update { cur -> cur.copy(libraryPosters = cur.libraryPosters + updates) }
+            }
         }
+    }
+
+    private fun reloadWatchSources(overrideAddonUrls: List<String>? = null, overrideCinemeta: Boolean? = null) {
+        _ui.update { it.copy(libraryPosters = emptyMap(), watchSearchResults = null) }
+        loadWatchCatalogIfNeeded(force = true, overrideAddonUrls = overrideAddonUrls, overrideCinemeta = overrideCinemeta)
+        enrichLibraryPosters(_ui.value.library, force = true)
     }
 
     fun loadWatchCatalogIfNeeded(
@@ -1363,7 +1257,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(watchLoading = true) }
             val m = runCatching { engine.fetchWatchCatalog("movie", q, addonUrls, cinemeta) }.getOrDefault(emptyList())
             val s = runCatching { engine.fetchWatchCatalog("series", q, addonUrls, cinemeta) }.getOrDefault(emptyList())
-            _ui.update { it.copy(watchSearchResults = (m + s), watchLoading = false) }
+            _ui.update { it.copy(watchSearchResults = m + s, watchLoading = false) }
         }
     }
 
@@ -1372,9 +1266,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(watchLoading = true, watchDetail = null, watchStreams = emptyList()) }
             val enabledUrls = _ui.value.prefs.userWatchAddons.filter { it.enabled }.map { it.manifestUrl }
             val cinemeta = _ui.value.prefs.cinemetaEnabled
-            val detail = runCatching {
-                engine.fetchWatchDetail(mediaType, contentId, enabledUrls, cinemeta)
-            }.getOrNull()
+            val detail = runCatching { engine.fetchWatchDetail(mediaType, contentId, enabledUrls, cinemeta) }.getOrNull()
             _ui.update { it.copy(watchDetail = detail) }
 
             val canonicalImdbId = detail?.item?.externalImdbId?.takeIf { it.startsWith("tt") }
@@ -1382,53 +1274,33 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             val titleNeedle = detail?.item?.title?.lowercase()?.trim() ?: ""
             val postersMap = _ui.value.libraryPosters
 
-            // 1. Instant streams already in user's own TorBox Library (matches by ID OR title — works even when localized!)
-            val matchedLibItems = _ui.value.library.filter { lib ->
+            val libStreams = _ui.value.library.filter { lib ->
                 if (!lib.downloadFinished) return@filter false
                 val meta = postersMap[lib.id]
-                val idMatch = meta != null && (
-                    meta.imdbId == contentId ||
-                        (canonicalImdbId != null && (meta.imdbId == canonicalImdbId || meta.externalImdbId == canonicalImdbId))
-                    )
-                val titleMatch = titleNeedle.length >= 3 && (
-                    lib.cleanTitle.lowercase().contains(titleNeedle) ||
-                        lib.name.lowercase().contains(titleNeedle)
-                    )
+                val idMatch = meta != null && (meta.imdbId == contentId || (canonicalImdbId != null && (meta.imdbId == canonicalImdbId || meta.externalImdbId == canonicalImdbId)))
+                val titleMatch = titleNeedle.length >= 3 && (lib.cleanTitle.lowercase().contains(titleNeedle) || lib.name.lowercase().contains(titleNeedle))
                 idMatch || titleMatch
-            }
-            val libStreams = matchedLibItems.flatMap { lib ->
-                val bestVid = lib.files.filter { f -> f.isVideo }.maxByOrNull { f -> f.sizeBytes }
-                if (bestVid != null) {
-                    listOf(
-                        WatchStreamCandidate(
-                            id = "lib-${lib.id}-${bestVid.id}",
-                            sourceName = "Your Library",
-                            title = bestVid.shortName,
-                            quality = lib.badges.firstOrNull() ?: "Ready",
-                            sizeLabel = lib.badges.joinToString(" · "),
-                            infoHash = lib.hash,
-                            fileIdx = null,
-                            directUrl = null,
-                            cachedInstant = true,
-                            inLibraryItemId = lib.id,
-                            inLibraryFileId = bestVid.id,
-                            kind = lib.kind
-                        )
-                    )
-                } else emptyList()
+            }.mapNotNull { lib ->
+                val bestVid = lib.files.filter { it.isVideo }.maxByOrNull { it.sizeBytes } ?: return@mapNotNull null
+                WatchStreamCandidate(
+                    id = "lib-${lib.id}-${bestVid.id}",
+                    sourceName = "Your Library",
+                    title = bestVid.shortName,
+                    quality = lib.badges.firstOrNull() ?: "Ready",
+                    sizeLabel = lib.badges.joinToString(" · "),
+                    infoHash = lib.hash,
+                    fileIdx = null,
+                    directUrl = null,
+                    cachedInstant = true,
+                    inLibraryItemId = lib.id,
+                    inLibraryFileId = bestVid.id,
+                    kind = lib.kind
+                )
             }
 
-            // 2. Query user-added anonymous Stremio/Nuvio HTTPS stream addons (strictly zero API key!)
             val addonStreams = if (enabledUrls.isNotEmpty()) {
                 runCatching {
-                    engine.queryUserWatchAddons(
-                        addonUrls = enabledUrls,
-                        mediaType = mediaType,
-                        contentId = contentId,
-                        externalImdbId = canonicalImdbId,
-                        season = season,
-                        episode = episode
-                    )
+                    engine.queryUserWatchAddons(enabledUrls, mediaType, contentId, canonicalImdbId, season, episode)
                 }.getOrDefault(emptyList())
             } else emptyList()
 
@@ -1449,7 +1321,17 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             val direct = stream.directUrl
             if (!direct.isNullOrBlank()) {
                 recordContinueWatching(
-                    ContinueWatchingEntry(id = stream.id, title = metaTitle, subtitle = stream.quality, posterUrl = posterUrl)
+                    ContinueWatchingEntry(
+                        id = stream.id,
+                        title = metaTitle,
+                        subtitle = stream.quality,
+                        posterUrl = posterUrl,
+                        progress = 0.35f,
+                        mediaType = "movie",
+                        imdbId = "",
+                        itemId = 0L,
+                        fileId = 0L
+                    )
                 )
                 launchExternalVideoPlayer(getApplication(), direct, metaTitle)
                 return@launch
@@ -1462,108 +1344,85 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { engine.createTorrentMagnet(magnet, metaTitle, 1, false, false, false) }
                 }
                 added.onSuccess {
-                    refreshAll(bypassCache = true)
+                    refreshAll(bypassCache = true, showSpinner = false)
                     val matched = withContext(Dispatchers.IO) {
                         runCatching { engine.getUnifiedLibrary(true) }.getOrDefault(emptyList())
-                            .firstOrNull { it.hash.equals(stream.infoHash, ignoreCase = true) }
+                            .firstOrNull { it.hash.equals(iHash, ignoreCase = true) }
                     }
                     val vid = matched?.files?.filter { it.isVideo }?.maxByOrNull { it.sizeBytes }
-                    if (matched != null && vid != null) {
-                        playLibraryFile(matched, vid)
-                    } else {
-                        showToast("Added to your TorBox library")
-                    }
-                }.onFailure { e ->
-                    showToast(e.message ?: "Could not start stream")
-                }
+                    if (matched != null && vid != null) playLibraryFile(matched, vid)
+                    else showToast("Added to your TorBox library")
+                }.onFailure { e -> showToast(e.message ?: "Could not start stream") }
             }
         }
     }
 
     private fun recordContinueWatching(entry: ContinueWatchingEntry) {
-        viewModelScope.launch {
-            val next = listOf(entry) + _ui.value.prefs.continueWatching.filterNot { it.title == entry.title }
-            prefs.saveContinueWatching(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.recordContinueWatching(entry) }.onSuccess { updated ->
+                _ui.update { it.copy(prefs = updated) }
+            }
         }
     }
 
-    // =========================================================================
-    // WATCH ADDONS (ANTI-LEAK VALIDATED, ZERO PRE-INSTALLED 3RD-PARTY ADDONS)
-    // =========================================================================
-
-    fun inspectWatchAddonUrl(rawUrl: String): AddonValidation {
-        val activeKey = vault.loadApiKey()
-        return validateWatchAddonUrl(rawUrl, activeKey)
-    }
+    fun inspectWatchAddonUrl(rawUrl: String): AddonValidation =
+        validateWatchAddonUrl(rawUrl, vault.loadApiKey())
 
     fun confirmAndAddWatchAddon(normalizedUrl: String, fallbackName: String) {
         viewModelScope.launch {
-            val manifest = withContext(Dispatchers.IO) {
-                runCatching { engine.fetchAddonManifest(normalizedUrl) }.getOrNull()
-            }
+            val manifest = withContext(Dispatchers.IO) { runCatching { engine.fetchAddonManifest(normalizedUrl) }.getOrNull() }
             val name = manifest?.name?.ifBlank { fallbackName } ?: fallbackName
-            val desc = manifest?.description.orEmpty()
-            val hasCat = manifest?.supportsCatalog ?: false
-            val hasMeta = manifest?.supportsMeta ?: false
-            val hasStream = manifest?.supportsStream ?: true
-            val newAddon = UserWatchAddon(
+            val addon = UserWatchAddon(
                 id = "addon-${System.currentTimeMillis()}",
                 name = name,
                 manifestUrl = normalizedUrl,
                 enabled = true,
-                description = desc,
-                supportsCatalog = hasCat,
-                supportsMeta = hasMeta,
-                supportsStream = hasStream
+                description = manifest?.description.orEmpty(),
+                supportsCatalog = manifest?.supportsCatalog ?: false,
+                supportsMeta = manifest?.supportsMeta ?: false,
+                supportsStream = manifest?.supportsStream ?: true
             )
-            // Place newly added metadata/catalog addons cleanly in the user's list
-            val list = _ui.value.prefs.userWatchAddons.filterNot { it.manifestUrl == normalizedUrl } + newAddon
-            prefs.saveWatchAddons(list)
+            val updated = withContext(Dispatchers.IO) { runCatching { engine.addWatchAddon(addon) }.getOrNull() } ?: return@launch
+            _ui.update { it.copy(prefs = updated) }
             val caps = listOfNotNull(
-                "Catalog".takeIf { hasCat },
-                "Meta".takeIf { hasMeta },
-                "Stream".takeIf { hasStream }
+                "Catalog".takeIf { addon.supportsCatalog },
+                "Meta".takeIf { addon.supportsMeta },
+                "Stream".takeIf { addon.supportsStream }
             ).joinToString(" · ")
             showToast(if (caps.isNotEmpty()) "Added $name ($caps)" else "Added $name")
-            if (hasCat || hasMeta || manifest == null) {
-                reloadWatchSources(overrideAddonUrls = list.filter { it.enabled }.map { it.manifestUrl })
+            if (addon.supportsCatalog || addon.supportsMeta || manifest == null) {
+                reloadWatchSources(overrideAddonUrls = updated.userWatchAddons.filter { it.enabled }.map { it.manifestUrl })
             }
         }
     }
 
     fun toggleWatchAddon(id: String, enabled: Boolean) {
         viewModelScope.launch {
-            val next = _ui.value.prefs.userWatchAddons.map { if (it.id == id) it.copy(enabled = enabled) else it }
-            prefs.saveWatchAddons(next)
-            reloadWatchSources(overrideAddonUrls = next.filter { it.enabled }.map { it.manifestUrl })
+            val updated = withContext(Dispatchers.IO) { runCatching { engine.toggleWatchAddon(id, enabled) }.getOrNull() } ?: return@launch
+            _ui.update { it.copy(prefs = updated) }
+            reloadWatchSources(overrideAddonUrls = updated.userWatchAddons.filter { it.enabled }.map { it.manifestUrl })
         }
     }
 
     fun moveWatchAddonUp(id: String) {
         viewModelScope.launch {
-            val cur = _ui.value.prefs.userWatchAddons.toMutableList()
-            val idx = cur.indexOfFirst { it.id == id }
-            if (idx > 0) {
-                val moved = cur.removeAt(idx)
-                cur.add(idx - 1, moved)
-                prefs.saveWatchAddons(cur)
-                showToast("${moved.name} moved up in priority")
-                reloadWatchSources(overrideAddonUrls = cur.filter { it.enabled }.map { it.manifestUrl })
-            }
+            val updated = withContext(Dispatchers.IO) { runCatching { engine.moveWatchAddon(id, -1) }.getOrNull() } ?: return@launch
+            _ui.update { it.copy(prefs = updated) }
+            reloadWatchSources(overrideAddonUrls = updated.userWatchAddons.filter { it.enabled }.map { it.manifestUrl })
         }
     }
 
     fun removeWatchAddon(id: String) {
         viewModelScope.launch {
-            val next = _ui.value.prefs.userWatchAddons.filterNot { it.id == id }
-            prefs.saveWatchAddons(next)
+            val updated = withContext(Dispatchers.IO) { runCatching { engine.removeWatchAddon(id) }.getOrNull() } ?: return@launch
+            _ui.update { it.copy(prefs = updated) }
             showToast("Addon removed")
-            reloadWatchSources(overrideAddonUrls = next.filter { it.enabled }.map { it.manifestUrl })
+            reloadWatchSources(overrideAddonUrls = updated.userWatchAddons.filter { it.enabled }.map { it.manifestUrl })
         }
     }
 
     // =========================================================================
-    // SETTINGS, NOTIFICATIONS, AI, RSS, TAGS, ACCOUNT, TOOLS
+    // SETTINGS, ACCOUNT, BILLING, RSS, TAGS, TRACKERS, TOOLS
     // =========================================================================
 
     private fun loadSettingsPageData(page: String) {
@@ -1579,19 +1438,24 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                     val ref = runCatching { engine.getReferralData() }.getOrNull()
                     _ui.update { s -> s.copy(transactions = tx ?: s.transactions, referralData = ref ?: s.referralData) }
                 }
-                "rssTags" -> {
-                    val feeds = runCatching { engine.getRssFeeds() }.getOrNull()
+                "cdn" -> loadCdnNodes(forceRefresh = true)
+                "rssTools", "rssTags", "advanced" -> {
+                    val rss = runCatching { engine.getRssFeeds() }.getOrNull()
                     val tags = runCatching { engine.getTags() }.getOrNull()
-                    _ui.update { s -> s.copy(rssFeeds = feeds ?: s.rssFeeds, tags = tags ?: s.tags) }
+                    val hosters = runCatching { engine.getHosters() }.getOrNull()
+                    val usenet = runCatching { engine.getUsenetProviderInfo() }.getOrNull()
+                    _ui.update { s ->
+                        s.copy(
+                            rssFeeds = rss ?: s.rssFeeds,
+                            tags = tags ?: s.tags,
+                            hosters = hosters ?: s.hosters,
+                            usenetProvider = usenet ?: s.usenetProvider
+                        )
+                    }
                 }
-                "watchTracking" -> {
+                "watchHub", "watchTracking" -> {
                     val tr = runCatching { engine.getOauthTrackers() }.getOrNull()
                     _ui.update { s -> s.copy(oauthTrackers = tr ?: s.oauthTrackers) }
-                }
-                "advanced" -> {
-                    val h = runCatching { engine.getHosters() }.getOrNull()
-                    val u = runCatching { engine.getUsenetProviderInfo() }.getOrNull()
-                    _ui.update { s -> s.copy(hosters = h ?: s.hosters, usenetProvider = u ?: s.usenetProvider) }
                 }
                 "status" -> {
                     val st = runCatching { engine.getServiceStatus() }.getOrNull()
@@ -1606,47 +1470,47 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             val res = withContext(Dispatchers.IO) { runCatching { engine.updateUserSettingsJson(patchJson) } }
             res.onSuccess {
                 showToast(successMsg)
-                refreshAll(bypassCache = true)
-            }.onFailure { e -> showToast(e.message ?: "Failed to update setting") }
+                val prof = withContext(Dispatchers.IO) { runCatching { engine.verifyAndGetProfile(null) }.getOrNull() }
+                if (prof != null) {
+                    _ui.update { it.copy(profile = prof, torboxSettings = parseTorboxSettings(prof.settingsJson)) }
+                    persistSnapshotAsync()
+                }
+            }.onFailure { e -> showToast(e.message ?: "Update failed") }
         }
     }
 
-    fun getTorBoxSettingBool(key: String, default: Boolean): Boolean {
-        val raw = _ui.value.profile?.settingsJson ?: return default
-        return runCatching {
-            (json.parseToJsonElement(raw) as? JsonObject)?.get(key)?.jsonPrimitive?.booleanOrNull
-        }.getOrNull() ?: default
-    }
-
-    fun getTorBoxSettingString(key: String): String {
-        val raw = _ui.value.profile?.settingsJson ?: return ""
-        return runCatching {
-            (json.parseToJsonElement(raw) as? JsonObject)?.get(key)?.jsonPrimitive?.contentOrNull
-        }.getOrNull() ?: ""
-    }
-
-    fun getTorBoxSettingInt(key: String, default: Int): Int {
-        val raw = _ui.value.profile?.settingsJson ?: return default
-        return runCatching {
-            (json.parseToJsonElement(raw) as? JsonObject)?.get(key)?.jsonPrimitive?.intOrNull
-        }.getOrNull() ?: default
-    }
-
-    fun rotateApiKey() {
+    fun downloadTransactionPdf(tx: TransactionRecord) {
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { engine.refreshApiToken() } }
-            res.onSuccess { newKey ->
-                vault.saveApiKey(newKey)
-                _ui.update { it.copy(apiKeyMasked = maskKey(newKey)) }
-                showToast("API key rotated and updated in vault")
-            }.onFailure { e -> showToast(e.message ?: "Could not rotate API key") }
+            showToast("Fetching invoice PDF...")
+            val res = withContext(Dispatchers.IO) { runCatching { engine.getTransactionPdf(tx.id) } }
+            res.onSuccess { bytes ->
+                openOrShareTempBytes(
+                    context = getApplication(),
+                    fileName = "TorBox-Invoice-${tx.id.takeLast(8)}.pdf",
+                    mimeType = "application/pdf",
+                    bytes = bytes,
+                    chooserTitle = "Open Invoice PDF"
+                )
+            }.onFailure { e -> showToast(e.message ?: "Could not download invoice PDF") }
+        }
+    }
+
+    fun applyReferralCode(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { engine.addReferralCode(clean) } }
+            res.onSuccess { msg ->
+                showToast(msg)
+                loadSettingsPageData("account")
+            }.onFailure { e -> showToast(e.message ?: "Could not apply referral code") }
         }
     }
 
     fun requestDeleteCode() {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { engine.requestConfirmationCode() } }
-            res.onSuccess { showToast(it) }.onFailure { e -> showToast(e.message ?: "Could not send code") }
+            res.onSuccess { showToast(it) }.onFailure { showToast(it.message ?: "Could not send email") }
         }
     }
 
@@ -1654,34 +1518,32 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { engine.deleteAccount(code) } }
             res.onSuccess {
+                showToast("Account deleted")
                 signOut()
-                showToast("TorBox account deleted")
-            }.onFailure { e -> showToast(e.message ?: "Account deletion failed") }
+            }.onFailure { showToast(it.message ?: "Account deletion failed") }
         }
     }
 
     fun sendTestNotification() {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { engine.sendTestNotification() } }
-            res.onSuccess { showToast(it) }.onFailure { e -> showToast(e.message ?: "Test failed") }
+            res.onSuccess { showToast(it) }.onFailure { showToast(it.message ?: "Test failed") }
         }
     }
 
     fun clearNotification(id: Long?) {
+        val prev = _ui.value.notifications
+        _ui.update { s ->
+            s.copy(notifications = if (id == null) emptyList() else s.notifications.filterNot { it.id == id })
+        }
         viewModelScope.launch {
-            val prevNotifs = _ui.value.notifications
-            _ui.update { s ->
-                s.copy(
-                    notifications = if (id == null) emptyList() else s.notifications.filterNot { it.id == id }
-                )
-            }
-            persistSnapshotAsync()
-            showToast(if (id == null) "All notifications cleared" else "Notification dismissed")
             val res = withContext(Dispatchers.IO) { runCatching { engine.clearNotifications(id) } }
-            res.onFailure { e ->
-                _ui.update { it.copy(notifications = prevNotifs) }
+            res.onSuccess {
+                showToast(if (id == null) "Notifications cleared" else "Notification dismissed")
                 persistSnapshotAsync()
-                showToast(e.message ?: "Could not clear notification")
+            }.onFailure { e ->
+                _ui.update { it.copy(notifications = prev) }
+                showToast(e.message ?: "Failed to clear")
             }
         }
     }
@@ -1689,44 +1551,77 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     fun addRssFeed(url: String, name: String, doRegex: String?, dontRegex: String?, kind: ItemKind) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
-                runCatching { engine.addRssFeed(url, name, doRegex, dontRegex, 15, kind) }
+                runCatching { engine.addRssFeed(url, name, doRegex, dontRegex, 60, kind) }
             }
-            res.onSuccess {
-                showToast(it)
-                loadSettingsPageData("rssTags")
-            }.onFailure { e -> showToast(e.message ?: "Failed to add RSS feed") }
+            res.onSuccess { msg ->
+                showToast(msg)
+                loadSettingsPageData("rssTools")
+            }.onFailure { showToast(it.message ?: "Could not add RSS feed") }
+        }
+    }
+
+    fun modifyRssFeed(
+        rssFeedId: Long,
+        name: String?,
+        doRegex: String?,
+        dontRegex: String?,
+        scanInterval: Int?,
+        kind: ItemKind
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { engine.modifyRssFeed(rssFeedId, name, doRegex, dontRegex, scanInterval, kind) }
+            }
+            res.onSuccess { msg ->
+                showToast(msg)
+                loadSettingsPageData("rssTools")
+            }.onFailure { showToast(it.message ?: "Could not update RSS feed") }
+        }
+    }
+
+    fun loadRssFeedItems(rssFeedId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { engine.getRssFeedItems(rssFeedId) }.onSuccess { entries ->
+                _ui.update { it.copy(rssItemsByFeed = it.rssItemsByFeed + (rssFeedId to entries)) }
+            }
         }
     }
 
     fun controlRssFeed(id: Long, op: String) {
+        val prev = _ui.value.rssFeeds
+        if (op == "delete") {
+            _ui.update { it.copy(rssFeeds = it.rssFeeds.filterNot { f -> f.id == id }) }
+        }
         viewModelScope.launch {
-            val prevFeeds = _ui.value.rssFeeds
-            if (op == "delete") {
-                _ui.update { s -> s.copy(rssFeeds = s.rssFeeds.filterNot { it.id == id }) }
-                showToast("RSS feed removed")
-            }
             val res = withContext(Dispatchers.IO) { runCatching { engine.controlRssFeed(id, op) } }
             res.onSuccess { msg ->
-                if (op != "delete") {
-                    showToast(msg)
-                    loadSettingsPageData("rssTags")
-                }
+                showToast(msg)
+                loadSettingsPageData("rssTools")
             }.onFailure { e ->
-                _ui.update { it.copy(rssFeeds = prevFeeds) }
+                if (op == "delete") _ui.update { it.copy(rssFeeds = prev) }
                 showToast(e.message ?: "RSS action failed")
             }
         }
     }
 
-    fun deleteTag(tag: String) {
+    fun renameTag(tagId: Long, newName: String) {
         viewModelScope.launch {
-            val prevTags = _ui.value.tags
-            _ui.update { s -> s.copy(tags = s.tags.filterNot { it.name == tag }) }
-            showToast("Tag removed")
-            val res = withContext(Dispatchers.IO) { runCatching { engine.deleteTag(tag) } }
-            res.onFailure { e ->
-                _ui.update { it.copy(tags = prevTags) }
-                showToast(e.message ?: "Could not remove tag")
+            val res = withContext(Dispatchers.IO) { runCatching { engine.editTag(tagId, newName) } }
+            res.onSuccess { msg ->
+                showToast(msg)
+                loadSettingsPageData("rssTools")
+            }.onFailure { showToast(it.message ?: "Could not rename tag") }
+        }
+    }
+
+    fun deleteTag(tagId: Long) {
+        val prev = _ui.value.tags
+        _ui.update { it.copy(tags = it.tags.filterNot { t -> t.id == tagId }) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { engine.deleteTag(tagId) } }
+            res.onSuccess { showToast(it) }.onFailure { e ->
+                _ui.update { it.copy(tags = prev) }
+                showToast(e.message ?: "Could not delete tag")
             }
         }
     }
@@ -1735,24 +1630,24 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { engine.disconnectOauthTracker(provider) } }
             res.onSuccess {
-                showToast("Disconnected $provider")
-                loadSettingsPageData("watchTracking")
-            }.onFailure { e -> showToast(e.message ?: "Failed") }
+                showToast(it)
+                loadSettingsPageData("watchHub")
+            }.onFailure { showToast(it.message ?: "Failed to disconnect") }
         }
     }
 
     fun resetUsenetPassword() {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) { runCatching { engine.resetUsenetPassword() } }
-            res.onSuccess { newPw ->
-                _ui.update { s -> s.copy(usenetProvider = s.usenetProvider?.copy(password = newPw)) }
-                showToast("New Usenet password generated")
-            }.onFailure { e -> showToast(e.message ?: "Reset failed") }
+            res.onSuccess {
+                showToast("Usenet password rotated")
+                loadSettingsPageData("rssTools")
+            }.onFailure { showToast(it.message ?: "Reset failed") }
         }
     }
 
     // =========================================================================
-    // TORBOX AI ASSISTANT (ALL 6 OFFICIAL ENDPOINTS + LIVE SSE STREAMING)
+    // TORBOX AI ASSISTANT (LIVE SSE STREAMING)
     // =========================================================================
 
     fun openAiAssistantWithPrompt(prompt: String) {
@@ -1780,18 +1675,9 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
     fun sendAiPrompt(prompt: String, files: List<AssistantAttachment> = emptyList()) {
         val text = prompt.trim()
         if ((text.isEmpty() && files.isEmpty()) || _aiState.value.aiBusy) return
-        val userMsg = AiChatMessage(
-            isUser = true,
-            text = text,
-            attachments = files.map { it.name }
-        )
+        val userMsg = AiChatMessage(isUser = true, text = text, attachments = files.map { it.name })
         val assistantMsgId = java.util.UUID.randomUUID().toString()
-        val placeholderMsg = AiChatMessage(
-            id = assistantMsgId,
-            isUser = false,
-            text = "",
-            isStreaming = true
-        )
+        val placeholderMsg = AiChatMessage(id = assistantMsgId, isUser = false, text = "", isStreaming = true)
         val activeSid = _aiState.value.aiSessionId
 
         viewModelScope.launch {
@@ -1804,67 +1690,39 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                     aiMessages = it.aiMessages + userMsg + placeholderMsg
                 )
             }
-
             val callback = object : AssistantStreamCallback {
                 override fun onSession(sessionId: String) {
-                    if (sessionId.isNotBlank()) {
-                        _aiState.update { it.copy(aiSessionId = sessionId) }
-                    }
+                    if (sessionId.isNotBlank()) _aiState.update { it.copy(aiSessionId = sessionId) }
                 }
-
                 override fun onTool(toolName: String) {
                     _aiState.update { s ->
                         s.copy(
                             aiActiveTool = toolName,
                             aiMessages = s.aiMessages.map { m ->
-                                if (m.id == assistantMsgId && toolName !in m.toolsUsed) {
-                                    m.copy(toolsUsed = m.toolsUsed + toolName)
-                                } else m
+                                if (m.id == assistantMsgId && toolName !in m.toolsUsed) m.copy(toolsUsed = m.toolsUsed + toolName) else m
                             }
                         )
                     }
                 }
-
                 override fun onTextDelta(delta: String) {
                     if (delta.isEmpty()) return
                     _aiState.update { s ->
-                        s.copy(
-                            aiMessages = s.aiMessages.map { m ->
-                                if (m.id == assistantMsgId) m.copy(text = m.text + delta) else m
-                            }
-                        )
+                        s.copy(aiMessages = s.aiMessages.map { m -> if (m.id == assistantMsgId) m.copy(text = m.text + delta) else m })
                     }
                 }
-
                 override fun onSupport(supportId: String) {
                     _aiState.update { s ->
-                        s.copy(
-                            aiMessages = s.aiMessages.map { m ->
-                                if (m.id == assistantMsgId) m.copy(supportId = supportId) else m
-                            }
-                        )
+                        s.copy(aiMessages = s.aiMessages.map { m -> if (m.id == assistantMsgId) m.copy(supportId = supportId) else m })
                     }
                 }
-
                 override fun onUsage(usedPercent: Double, resetsAt: String?) {
                     _aiState.update { s ->
-                        s.copy(
-                            aiUsage = AssistantUsage(
-                                usedPercent = usedPercent,
-                                resetAt = resetsAt ?: s.aiUsage?.resetAt,
-                                disabled = false
-                            )
-                        )
+                        s.copy(aiUsage = AssistantUsage(usedPercent, resetsAt ?: s.aiUsage?.resetAt, false))
                     }
                 }
             }
 
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    engine.chatAssistantStream(text, activeSid, files, callback)
-                }
-            }
-
+            val res = withContext(Dispatchers.IO) { runCatching { engine.chatAssistantStream(text, activeSid, files, callback) } }
             res.onSuccess { reply ->
                 _aiState.update { s ->
                     s.copy(
@@ -1903,11 +1761,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
                         aiErrorBanner = if (apiErr?.status?.toInt() == 429) friendly else s.aiErrorBanner,
                         aiMessages = s.aiMessages.map { m ->
                             if (m.id == assistantMsgId) {
-                                m.copy(
-                                    text = m.text.ifBlank { friendly },
-                                    isStreaming = false,
-                                    isError = m.text.isBlank()
-                                )
+                                m.copy(text = m.text.ifBlank { friendly }, isStreaming = false, isError = m.text.isBlank())
                             } else m
                         }
                     )
@@ -1918,9 +1772,7 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAiUsage() {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { engine.getAssistantUsage() }.onSuccess { u ->
-                _aiState.update { it.copy(aiUsage = u) }
-            }
+            runCatching { engine.getAssistantUsage() }.onSuccess { u -> _aiState.update { it.copy(aiUsage = u) } }
         }
     }
 
@@ -1929,18 +1781,14 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
             _aiState.update { it.copy(aiLoadingHistory = true) }
             runCatching { engine.listAssistantConversations() }.onSuccess { list ->
                 _aiState.update { it.copy(aiConversations = list, aiLoadingHistory = false) }
-            }.onFailure {
-                _aiState.update { it.copy(aiLoadingHistory = false) }
-            }
+            }.onFailure { _aiState.update { it.copy(aiLoadingHistory = false) } }
         }
     }
 
     fun openAiConversation(sessionId: String) {
         viewModelScope.launch {
             _aiState.update { it.copy(aiLoadingHistory = true, aiErrorBanner = null, aiActiveTool = null) }
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.getAssistantConversation(sessionId, null) }
-            }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.getAssistantConversation(sessionId, null) } }
             res.onSuccess { detail ->
                 if (detail != null) {
                     val mapped = detail.messages.map { m ->
@@ -1973,18 +1821,16 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val prev = _aiState.value.aiConversations
             _aiState.update { s ->
-                val resetCurrent = s.aiSessionId == sessionId
+                val reset = s.aiSessionId == sessionId
                 s.copy(
                     aiConversations = s.aiConversations.filterNot { it.id == sessionId },
-                    aiSessionId = if (resetCurrent) null else s.aiSessionId,
-                    aiSessionTitle = if (resetCurrent) "" else s.aiSessionTitle,
-                    aiMessages = if (resetCurrent) emptyList() else s.aiMessages
+                    aiSessionId = if (reset) null else s.aiSessionId,
+                    aiSessionTitle = if (reset) "" else s.aiSessionTitle,
+                    aiMessages = if (reset) emptyList() else s.aiMessages
                 )
             }
             showToast("Conversation deleted")
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.deleteAssistantConversation(sessionId) }
-            }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.deleteAssistantConversation(sessionId) } }
             res.onFailure { e ->
                 _aiState.update { it.copy(aiConversations = prev) }
                 showToast(e.message ?: "Could not delete conversation")
@@ -1996,17 +1842,10 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val prev = _aiState.value.aiConversations
             _aiState.update {
-                it.copy(
-                    aiConversations = emptyList(),
-                    aiSessionId = null,
-                    aiSessionTitle = "",
-                    aiMessages = emptyList()
-                )
+                it.copy(aiConversations = emptyList(), aiSessionId = null, aiSessionTitle = "", aiMessages = emptyList())
             }
             showToast("All conversations deleted")
-            val res = withContext(Dispatchers.IO) {
-                runCatching { engine.deleteAllAssistantConversations() }
-            }
+            val res = withContext(Dispatchers.IO) { runCatching { engine.deleteAllAssistantConversations() } }
             res.onFailure { e ->
                 _aiState.update { it.copy(aiConversations = prev) }
                 showToast(e.message ?: "Could not clear conversations")
@@ -2014,39 +1853,53 @@ class BoxviViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Local App Prefs Setters ----
-    fun setPalette(id: String) = viewModelScope.launch { prefs.setPalette(id) }
-    fun setWatchEnabled(v: Boolean) = viewModelScope.launch { prefs.setWatchEnabled(v) }
-    fun setCleanTitles(v: Boolean) = viewModelScope.launch { prefs.setCleanTitles(v) }
-    fun setHaptics(v: Boolean) = viewModelScope.launch { prefs.setHaptics(v) }
-    fun setBiometricLock(v: Boolean) = viewModelScope.launch { prefs.setBiometricLock(v) }
-    fun setHideInRecents(v: Boolean) = viewModelScope.launch { prefs.setHideInRecents(v) }
-    fun setSpeedLimit(mbps: Int) = viewModelScope.launch { prefs.setSpeedLimit(mbps) }
-    fun setWifiOnly(v: Boolean) = viewModelScope.launch { prefs.setWifiOnly(v) }
-    fun setChargingOnly(v: Boolean) = viewModelScope.launch { prefs.setChargingOnly(v) }
-    fun setNightSchedule(v: Boolean) = viewModelScope.launch { prefs.setNightSchedule(v) }
-    fun setAutoVerifyMd5(v: Boolean) = viewModelScope.launch { prefs.setAutoVerifyMd5(v) }
-    fun setMaxConcurrent(v: Int) = viewModelScope.launch { prefs.setMaxConcurrent(v) }
-    fun setPreferredCdn(v: String) = viewModelScope.launch { prefs.setPreferredCdn(v) }
-    fun dismissBatteryBanner() = viewModelScope.launch { prefs.setBatteryBannerDismissed(true) }
-    fun setCinemetaEnabled(v: Boolean) = viewModelScope.launch {
-        prefs.setCinemetaEnabled(v)
-        reloadWatchSources(overrideCinemeta = v)
+    // =========================================================================
+    // RUST-PERSISTED LOCAL PREFERENCES
+    // =========================================================================
+
+    fun setPalette(id: String) = updatePrefs { it.copy(palette = id) }
+    fun setWatchEnabled(v: Boolean) = updatePrefs { it.copy(watchEnabled = v) }
+    fun setCleanTitles(v: Boolean) = updatePrefs { it.copy(cleanTitles = v) }
+    fun setHaptics(v: Boolean) = updatePrefs { it.copy(hapticsEnabled = v) }
+    fun setBiometricLock(v: Boolean) = updatePrefs { it.copy(biometricLock = v) }
+    fun setHideInRecents(v: Boolean) = updatePrefs { it.copy(hideInRecents = v) }
+    fun setSpeedLimit(mbps: Int) = updatePrefs { it.copy(speedLimitMbps = mbps.coerceAtLeast(0)) }
+    fun setWifiOnly(v: Boolean) = updatePrefs { it.copy(wifiOnly = v) }
+    fun setChargingOnly(v: Boolean) = updatePrefs { it.copy(chargingOnly = v) }
+    fun setNightSchedule(v: Boolean) = updatePrefs { it.copy(nightSchedule = v) }
+    fun setAutoVerifyMd5(v: Boolean) = updatePrefs { it.copy(autoVerifyMd5 = v) }
+    fun setMaxConcurrent(v: Int) = updatePrefs { it.copy(maxConcurrent = v.coerceIn(1, 3)) }
+    fun dismissBatteryBanner() = updatePrefs { it.copy(batteryBannerDismissed = true) }
+
+    fun setPhoneCloudAlerts(v: Boolean) {
+        updatePrefs { it.copy(phoneCloudAlerts = v) }
+        val hasActive = _ui.value.library.any { it.isActive }
+        CloudTransferCheckJobService.syncSchedule(getApplication(), _ui.value.isSignedIn && v && hasActive)
     }
-    fun saveCloudToken(provider: String, token: String) = viewModelScope.launch {
-        prefs.setCloudToken(provider, token)
-        showToast("Saved $provider token locally")
+
+    fun setPhoneDeviceAlerts(v: Boolean) = updatePrefs { it.copy(phoneDeviceAlerts = v) }
+
+    fun setCinemetaEnabled(v: Boolean) {
+        updatePrefs { it.copy(cinemetaEnabled = v) }
+        reloadWatchSources(overrideCinemeta = v)
     }
 
     fun clearLocalCache() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                getApplication<Application>().cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-            }
-            showToast("App cache cleared")
-        }
+        engine.clearLinkCache()
+        runCatching { getApplication<Application>().cacheDir.deleteRecursively() }
+        showToast("Local cache cleared")
     }
-
-    private fun maskKey(key: String): String =
-        if (key.length <= 10) "••••••••••••••••" else "${key.take(6)}••••••••••••••••••••${key.takeLast(4)}"
 }
+
+private data class TenTuple<A, B, C, D, E, F, G, H, I, J>(
+    val a: A,
+    val b: B,
+    val c: C,
+    val d: D,
+    val e: E,
+    val f: F,
+    val g: G,
+    val h: H,
+    val i: I,
+    val j: J
+)

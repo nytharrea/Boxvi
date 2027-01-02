@@ -1,4 +1,4 @@
-use crate::models::{BoxviError, ReleaseStatus};
+use boxvi_domain::{BoxviError, ReleaseStatus};
 
 #[cfg(feature = "update-check")]
 const UPDATE_MANIFEST_URL: &str =
@@ -245,4 +245,22 @@ pub async fn check_latest_release(current_version: &str) -> Result<ReleaseStatus
         published_at: String::new(),
         changelog: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_ordering_handles_stable_and_prereleases() {
+        assert!(is_newer_semver("1.0.0", "1.0.1"));
+        assert!(is_newer_semver("v1.0.0", "v1.1.0"));
+        assert!(is_newer_semver("1.2.0", "1.10.0"));
+        assert!(is_newer_semver("1.0.0-alpha.1", "1.0.0-beta.1"));
+        assert!(is_newer_semver("1.0.0-rc.2", "1.0.0"));
+        assert!(!is_newer_semver("1.0.0", "1.0.0"));
+        assert!(!is_newer_semver("1.0.2", "1.0.1"));
+        assert!(!is_newer_semver("1.0.0", "1.0.0-rc.9"));
+        assert!(!is_newer_semver("1.0.0", "not-a-semver"));
+    }
 }

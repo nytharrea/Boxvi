@@ -12,7 +12,8 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.boxvi.android.BoxviApp
 import dev.boxvi.android.MainActivity
-import dev.boxvi.android.util.formatSpeed
+import dev.boxvi.android.core.formatBytes
+import dev.boxvi.android.core.formatSpeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,9 +45,26 @@ class DownloadForegroundService : Service() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val seenActive = mutableSetOf<String>()
+            val alertedDone = mutableSetOf<String>()
             while (isActive) {
                 val tasks = runCatching { BoxviApp.engine.listDeviceDownloads() }.getOrDefault(emptyList())
                 val active = tasks.filter { it.status == "downloading" }
+                active.forEach { seenActive.add(it.id) }
+
+                val phoneAlertsOn = runCatching { BoxviApp.engine.loadPrefs().phoneDeviceAlerts }.getOrDefault(true)
+                if (phoneAlertsOn) {
+                    tasks.filter { it.status == "completed" && seenActive.contains(it.id) && alertedDone.add(it.id) }
+                        .forEach { done ->
+                            BoxviNotifications.postDeviceDownloadDone(
+                                context = applicationContext,
+                                taskId = done.id,
+                                fileName = done.fileName,
+                                sizeLabel = formatBytes(done.totalBytes)
+                            )
+                        }
+                }
+
                 if (active.isEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()

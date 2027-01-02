@@ -37,6 +37,7 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -104,14 +105,16 @@ import kotlin.math.sin
 val LocalBoxviHapticsEnabled = staticCompositionLocalOf { true }
 
 /**
- * Spring-bounce press modifier + optional tactile haptic feedback (matches CSS transform: scale(0.96)).
+ * Tactile M3 Expressive press modifier: bounded Material 3 ripple + spring scale dip + luminance feedback + haptics.
  */
 fun Modifier.boxviPressClickable(
     enabled: Boolean = true,
     haptic: Boolean = true,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.955f,
+    clipShape: Shape? = null,
     onClick: () -> Unit
 ): Modifier = composed {
+    val c = LocalBoxviColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -122,16 +125,24 @@ fun Modifier.boxviPressClickable(
         ),
         label = "pressScale"
     )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.86f else 1f,
+        animationSpec = tween(durationMillis = 80),
+        label = "pressAlpha"
+    )
     val hapticsOn = LocalBoxviHapticsEnabled.current
     val hapticFeedback = LocalHapticFeedback.current
+    val rippleCol = if (c.isLight) Color(0xFF0F172A) else Color.White
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            alpha = pressAlpha
         }
+        .then(if (clipShape != null) Modifier.clip(clipShape) else Modifier)
         .clickable(
             interactionSource = interaction,
-            indication = null,
+            indication = ripple(bounded = true, color = rippleCol),
             enabled = enabled
         ) {
             if (haptic && hapticsOn) {
@@ -139,6 +150,69 @@ fun Modifier.boxviPressClickable(
             }
             onClick()
         }
+}
+
+/**
+ * Reusable pill button with crisp 1.2s `✓ Copied` confirmation transition.
+ */
+@Composable
+fun BoxviCopyPill(
+    label: String,
+    copiedLabel: String = "Copied",
+    icon: ImageVector = Icons.Rounded.ContentCopy,
+    modifier: Modifier = Modifier,
+    onCopy: () -> Unit
+) {
+    val c = LocalBoxviColors.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1250)
+            copied = false
+        }
+    }
+    val bg by animateColorAsState(
+        targetValue = if (copied) c.accentGreen.copy(alpha = 0.18f) else c.surfaceHigh,
+        animationSpec = tween(160),
+        label = "copyPillBg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (copied) c.accentGreen.copy(alpha = 0.45f) else c.border,
+        animationSpec = tween(160),
+        label = "copyPillBorder"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (copied) c.accentGreen else c.text,
+        animationSpec = tween(160),
+        label = "copyPillFg"
+    )
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(bg)
+            .border(0.8.dp, border, CircleShape)
+            .boxviPressClickable(clipShape = CircleShape) {
+                copied = true
+                onCopy()
+            }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = if (copied) Icons.Rounded.Check else icon,
+            contentDescription = label,
+            tint = fg,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = if (copied) copiedLabel else label,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
 }
 
 /**
@@ -698,8 +772,8 @@ fun RadialHeroCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.boxviPressClickable(pressedScale = 0.985f, onClick = onClick) else Modifier)
             .clip(shape)
+            .then(if (onClick != null) Modifier.boxviPressClickable(pressedScale = 0.985f, onClick = onClick) else Modifier)
             .background(c.surface)
             .drawBehind {
                 if (!isMono) {
@@ -1147,8 +1221,8 @@ fun BoxviConnectedBottomDock(
                     modifier = Modifier
                         .weight(weight)
                         .height(46.dp)
-                        .boxviPressClickable(pressedScale = 0.95f) { onSelect(tab) }
                         .clip(shape)
+                        .boxviPressClickable(pressedScale = 0.95f) { onSelect(tab) }
                         .background(bgColor)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center
@@ -1240,8 +1314,8 @@ fun MorphingSegmentedBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(38.dp)
-                    .boxviPressClickable(pressedScale = 0.96f) { onSelect(idx) }
                     .clip(shape)
+                    .boxviPressClickable(pressedScale = 0.96f) { onSelect(idx) }
                     .background(bg)
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
@@ -1314,8 +1388,8 @@ fun ConnectedButtonBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(38.dp)
-                    .boxviPressClickable(pressedScale = 0.96f) { item.onClick() }
                     .clip(shape)
+                    .boxviPressClickable(pressedScale = 0.96f) { item.onClick() }
                     .background(bg)
                     .border(if (item.active) 0.dp else 0.75.dp, if (item.active) Color.Transparent else c.border, shape)
                     .padding(horizontal = 8.dp),
@@ -1366,8 +1440,8 @@ fun BoxviCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.boxviPressClickable(pressedScale = 0.985f, onClick = onClick) else Modifier)
             .clip(shape)
+            .then(if (onClick != null) Modifier.boxviPressClickable(pressedScale = 0.985f, onClick = onClick) else Modifier)
             .background(bgColor ?: c.surface)
             .drawBehind {
                 if (ambientGlow != null && !isMono) {
@@ -1446,8 +1520,8 @@ fun BoxviSubTopBar(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .boxviPressClickable { onBack() }
                 .clip(CircleShape)
+                .boxviPressClickable { onBack() }
                 .background(c.surfaceHigh)
                 .border(0.6.dp, c.border, CircleShape),
             contentAlignment = Alignment.Center

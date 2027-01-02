@@ -15,22 +15,16 @@ required-features = ["bindgen"]
 
 [features]
 default = ["update-check"]
-update-check = []
+update-check = ["boxvi-engine/update-check", "boxvi-net/update-check"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-uniffi = { version = "0.33.0", features = ["tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart", "stream", "gzip", "http2"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-sha1 = "0.10"
-sha2 = "0.10"
-md-5 = "0.10"
-hex = "0.4"
-base64 = "0.22"
-url = "2"
-percent-encoding = "2"
-futures-util = "0.3"
-regex = "1"
+boxvi-domain.workspace = true
+boxvi-storage.workspace = true
+boxvi-net.workspace = true
+boxvi-engine.workspace = true
+uniffi.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

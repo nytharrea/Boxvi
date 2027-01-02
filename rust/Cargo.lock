@@ -176,21 +176,70 @@ dependencies = [
 name = "boxvi-core"
 version = "1.0.0"
 dependencies = [
+ "boxvi-domain",
+ "boxvi-engine",
+ "boxvi-net",
+ "boxvi-storage",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uniffi",
+]
+
+[[package]]
+name = "boxvi-domain"
+version = "1.0.0"
+dependencies = [
  "base64 0.22.1",
- "futures-util",
  "hex",
  "md-5",
  "percent-encoding",
  "regex",
- "reqwest",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
  "thiserror",
- "tokio",
- "uniffi",
  "url",
+]
+
+[[package]]
+name = "boxvi-engine"
+version = "1.0.0"
+dependencies = [
+ "boxvi-domain",
+ "boxvi-net",
+ "boxvi-storage",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "boxvi-net"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "boxvi-domain",
+ "futures-util",
+ "hex",
+ "md-5",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "boxvi-storage"
+version = "1.0.0"
+dependencies = [
+ "boxvi-domain",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -140,8 +140,8 @@ fun DetailsScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .boxviPressClickable { selectedFileIds = emptySet() }
                                 .clip(CircleShape)
+                                .boxviPressClickable { selectedFileIds = emptySet() }
                                 .background(c.surfaceHighest),
                             contentAlignment = Alignment.Center
                         ) {
@@ -159,11 +159,11 @@ fun DetailsScreen(
                     }
                     Box(
                         modifier = Modifier
+                            .clip(CircleShape)
                             .boxviPressClickable {
                                 selectedFileIds = if (selectedFileIds.size == item.files.size) emptySet()
                                 else item.files.filter { !it.infected }.map { it.id }.toSet()
                             }
-                            .clip(CircleShape)
                             .background(c.surfaceHighest)
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -180,8 +180,8 @@ fun DetailsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .boxviPressClickable { vm.toggleAirlock(item) }
                                     .clip(CircleShape)
+                                    .boxviPressClickable { vm.toggleAirlock(item) }
                                     .background(if (item.airlocked) c.accentCyan.copy(alpha = 0.20f) else c.surfaceHigh)
                                     .border(0.6.dp, if (item.airlocked) c.accentCyan.copy(alpha = 0.4f) else c.border, CircleShape),
                                 contentAlignment = Alignment.Center
@@ -196,8 +196,8 @@ fun DetailsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .boxviPressClickable { showItemMenu = true }
                                     .clip(CircleShape)
+                                    .boxviPressClickable { showItemMenu = true }
                                     .background(c.surfaceHigh)
                                     .border(0.6.dp, c.border, CircleShape),
                                 contentAlignment = Alignment.Center
@@ -585,10 +585,10 @@ fun DetailsScreen(
                                                 modifier = Modifier
                                                     .padding(top = 2.dp)
                                                     .size(22.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
                                                     .boxviPressClickable(pressedScale = 0.9f) {
                                                         selectedFileIds = if (isSel) selectedFileIds - f.id else selectedFileIds + f.id
                                                     }
-                                                    .clip(RoundedCornerShape(7.dp))
                                                     .background(if (isSel) c.accentCyan else c.surfaceHigh)
                                                     .border(1.4.dp, if (isSel) c.accentCyan else c.borderStrong, RoundedCornerShape(7.dp)),
                                                 contentAlignment = Alignment.Center
@@ -761,11 +761,11 @@ fun DetailsScreen(
                                         val on = item.tags.contains(tg)
                                         Row(
                                             modifier = Modifier
+                                                .clip(CircleShape)
                                                 .boxviPressClickable {
                                                     val next = if (on) item.tags - tg else item.tags + tg
                                                     vm.updateItemTags(item, next)
                                                 }
-                                                .clip(CircleShape)
                                                 .background(if (on) c.primary.copy(alpha = 0.22f) else c.surfaceHigh)
                                                 .border(0.8.dp, if (on) c.primary.copy(alpha = 0.45f) else c.border, CircleShape)
                                                 .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -779,8 +779,8 @@ fun DetailsScreen(
                                     }
                                     Row(
                                         modifier = Modifier
-                                            .boxviPressClickable { showTagDialog = true }
                                             .clip(CircleShape)
+                                            .boxviPressClickable { showTagDialog = true }
                                             .background(c.surfaceHigh)
                                             .border(0.8.dp, c.borderStrong, CircleShape)
                                             .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -859,11 +859,11 @@ fun DetailsScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .boxviPressClickable {
                                                         copyToClipboard(ctx, "Alternative hash", ah)
                                                         vm.showCopyToast("Alternative hash copied")
                                                     }
-                                                    .clip(RoundedCornerShape(10.dp))
                                                     .background(c.surfaceHigh)
                                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -888,8 +888,8 @@ fun DetailsScreen(
                             SectionLabel("Cloud Transfers (${itemCloudJobs.size})")
                             Row(
                                 modifier = Modifier
-                                    .boxviPressClickable { cloudSendFileId = null; showCloudPicker = true }
                                     .clip(CircleShape)
+                                    .boxviPressClickable { cloudSendFileId = null; showCloudPicker = true }
                                     .background(c.accentCyan.copy(alpha = 0.20f))
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1118,8 +1118,8 @@ fun DetailsScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .boxviPressClickable { copyToClipboard(ctx, "OpenSubtitles Hash", osHash); vm.showCopyToast("Subtitle ID copied") }
                             .clip(CircleShape)
+                            .boxviPressClickable { copyToClipboard(ctx, "OpenSubtitles Hash", osHash); vm.showCopyToast("Subtitle ID copied") }
                             .background(c.accentAmber.copy(alpha = 0.20f))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) { Text("Copy", color = c.accentAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
@@ -1315,6 +1315,11 @@ fun DetailsScreen(
                                     }
                                 }
                             }
+                            BoxviHairline()
+                            BoxviSettingsRow(Icons.Rounded.FileDownload, c.accentCyan, "Export .torrent File") {
+                                showItemMenu = false
+                                vm.exportTorrentFile(item)
+                            }
                         }
                         BoxviHairline()
                         BoxviSettingsRow(Icons.Rounded.Flag, c.accentAmber, "Report Broken or Unsafe File") { showItemMenu = false; showReportDialog = true }
@@ -1384,8 +1389,8 @@ private fun HlsTrackChip(label: String, selected: Boolean, onClick: () -> Unit) 
     val c = LocalBoxviColors.current
     Box(
         modifier = Modifier
-            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .background(if (selected) c.pillActive else c.surfaceHigh)
             .border(0.6.dp, if (selected) Color.Transparent else c.border, CircleShape)
             .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1406,8 +1411,8 @@ private fun DetailActionPill(
     Row(
         modifier = modifier
             .height(40.dp)
-            .boxviPressClickable(pressedScale = 0.95f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.95f) { onClick() }
             .background(bg)
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -1425,8 +1430,8 @@ private fun CircleIconBtn(icon: ImageVector, tint: Color, bg: Color, onClick: ()
     Box(
         modifier = Modifier
             .size(40.dp)
-            .boxviPressClickable(pressedScale = 0.92f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.92f) { onClick() }
             .background(bg)
             .border(0.6.dp, c.border, CircleShape),
         contentAlignment = Alignment.Center
@@ -1440,8 +1445,8 @@ private fun MiniFileActionPill(icon: ImageVector, label: String, bg: Color, fg: 
     Row(
         modifier = Modifier
             .height(32.dp)
-            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .background(bg)
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1457,8 +1462,8 @@ private fun MiniCircleBtn(icon: ImageVector, tint: Color, bg: Color, onClick: ()
     Box(
         modifier = Modifier
             .size(32.dp)
-            .boxviPressClickable(pressedScale = 0.92f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.92f) { onClick() }
             .background(bg),
         contentAlignment = Alignment.Center
     ) {
@@ -1478,8 +1483,8 @@ private fun TintedQuickChip(
     val isMono = c.id == "mono-dark" || c.id == "mono-light"
     Row(
         modifier = Modifier
-            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .background(if (neutral || isMono) c.surfaceHigh else tint.copy(alpha = 0.18f))
             .border(0.6.dp, if (neutral || isMono) c.border else tint.copy(alpha = 0.34f), CircleShape)
             .padding(horizontal = 12.dp, vertical = 7.dp),

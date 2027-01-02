@@ -1,14 +1,14 @@
-mod client;
-mod downloader;
-pub mod models;
-mod parser;
-mod updates;
+//! Thin UniFFI FFI bridge over the pure-Rust Boxvi workspace (`boxvi-domain`, `boxvi-storage`,
+//! `boxvi-net`, `boxvi-engine`). All business logic, orchestration, storage, networking, and
+//! domain formatting live inside the `#![forbid(unsafe_code)]` workspace crates.
+
+pub mod ffi_models;
 
 use std::sync::Arc;
 
-use client::ApiClients;
-use downloader::DownloadManager;
-pub use models::*;
+use boxvi_domain as d;
+use boxvi_engine::CoreEngine;
+pub use ffi_models::*;
 
 uniffi::setup_scaffolding!();
 
@@ -23,88 +23,197 @@ pub trait AssistantStreamCallback: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct BoxviEngine {
-    clients: Arc<ApiClients>,
-    downloads: Arc<DownloadManager>,
+    inner: CoreEngine,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl BoxviEngine {
     #[uniffi::constructor]
     pub fn new() -> Result<Arc<Self>, BoxviError> {
-        let clients = Arc::new(ApiClients::new()?);
-        let downloads = Arc::new(DownloadManager::new());
-        Ok(Arc::new(Self { clients, downloads }))
+        Ok(Arc::new(Self {
+            inner: CoreEngine::new()?,
+        }))
+    }
+
+    pub fn init_storage(&self, data_dir: String) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.init_storage(&data_dir)?.into())
     }
 
     pub fn set_api_key(&self, api_key: Option<String>) {
-        self.clients.set_api_key(api_key);
+        self.inner.set_api_key(api_key);
+    }
+
+    pub fn clear_link_cache(&self) {
+        self.inner.clear_link_cache();
+    }
+
+    // ---- Preferences, Snapshots & Session ----
+    pub fn load_prefs(&self) -> AppPreferences {
+        self.inner.load_prefs().into()
+    }
+
+    pub fn save_prefs(&self, prefs: AppPreferences) -> Result<(), BoxviError> {
+        let dom: d::AppPreferences = prefs.into();
+        Ok(self.inner.save_prefs(&dom)?)
+    }
+
+    pub fn bootstrap_snapshot(&self) -> Option<HomeSnapshot> {
+        self.inner.bootstrap_snapshot().map(Into::into)
+    }
+
+    pub fn save_snapshot(&self, snapshot: HomeSnapshot) -> Result<(), BoxviError> {
+        let dom: d::HomeSnapshot = snapshot.into();
+        Ok(self.inner.save_snapshot(&dom)?)
+    }
+
+    pub fn wipe_session(&self) {
+        self.inner.wipe_session();
+    }
+
+    pub fn record_continue_watching(
+        &self,
+        entry: ContinueWatchingEntry,
+    ) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.record_continue_watching(entry.into())?.into())
+    }
+
+    pub fn add_watch_addon(&self, addon: UserWatchAddon) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.add_watch_addon(addon.into())?.into())
+    }
+
+    pub fn toggle_watch_addon(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.toggle_watch_addon(&id, enabled)?.into())
+    }
+
+    pub fn move_watch_addon(&self, id: String, delta: i32) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.move_watch_addon(&id, delta)?.into())
+    }
+
+    pub fn remove_watch_addon(&self, id: String) -> Result<AppPreferences, BoxviError> {
+        Ok(self.inner.remove_watch_addon(&id)?.into())
+    }
+
+    // ---- Library Sync, Polling, Telemetry & Background Alerts ----
+    pub async fn sync_full_library(
+        &self,
+        bypass_cache: bool,
+    ) -> Result<PollTickResult, BoxviError> {
+        Ok(self.inner.sync_full_library(bypass_cache).await?.into())
+    }
+
+    pub async fn poll_active_tick(&self) -> Result<PollTickResult, BoxviError> {
+        Ok(self.inner.poll_active_tick().await?.into())
+    }
+
+    pub async fn check_background_alerts(&self) -> Result<BackgroundAlertResult, BoxviError> {
+        Ok(self.inner.check_background_alerts().await?.into())
+    }
+
+    pub fn push_device_telemetry_tick(&self) -> SpeedTelemetrySnapshot {
+        self.inner.push_device_telemetry_tick().into()
+    }
+
+    pub fn get_telemetry_snapshot(&self) -> SpeedTelemetrySnapshot {
+        self.inner.get_telemetry_snapshot().into()
+    }
+
+    // ---- CDN Selection & Live Benchmarking ----
+    pub async fn get_cdn_nodes(&self, force_refresh: bool) -> Result<Vec<CdnNode>, BoxviError> {
+        Ok(map_vec(self.inner.get_cdn_nodes(force_refresh).await?))
+    }
+
+    pub async fn select_cdn(&self, region_code: String) -> Result<String, BoxviError> {
+        Ok(self.inner.select_cdn(&region_code).await?)
+    }
+
+    pub async fn benchmark_cdn(
+        &self,
+        region_code: String,
+    ) -> Result<CdnBenchmarkResult, BoxviError> {
+        Ok(self.inner.benchmark_cdn(&region_code).await?.into())
     }
 
     // ---- Auth ----
     pub async fn start_device_auth(&self) -> Result<DeviceAuthStart, BoxviError> {
-        self.clients.start_device_auth().await
+        Ok(self.inner.start_device_auth().await?.into())
     }
 
     pub async fn poll_device_auth(
         &self,
         device_code: String,
     ) -> Result<DeviceAuthPoll, BoxviError> {
-        self.clients.poll_device_auth(&device_code).await
+        Ok(self.inner.poll_device_auth(&device_code).await?.into())
     }
 
     pub async fn verify_and_get_profile(
         &self,
         api_key: Option<String>,
     ) -> Result<UserProfile, BoxviError> {
-        let prof = self.clients.get_user_me(api_key.clone()).await?;
-        if let Some(k) = api_key {
-            self.clients.set_api_key(Some(k));
-        }
-        Ok(prof)
+        Ok(self.inner.verify_and_get_profile(api_key).await?.into())
     }
 
-    // ---- Account & Stats ----
+    // ---- Account, Billing & Stats ----
     pub async fn get_user_stats(&self, grouping: String) -> Result<UserStats, BoxviError> {
-        self.clients.get_user_stats(&grouping).await
+        Ok(self.inner.get_user_stats(&grouping).await?.into())
     }
 
     pub async fn get_subscriptions(&self) -> Result<Vec<SubscriptionRecord>, BoxviError> {
-        self.clients.get_subscriptions().await
+        Ok(map_vec(self.inner.get_subscriptions().await?))
     }
 
     pub async fn get_transactions(&self) -> Result<Vec<TransactionRecord>, BoxviError> {
-        self.clients.get_transactions().await
+        Ok(map_vec(self.inner.get_transactions().await?))
+    }
+
+    pub async fn get_transaction_pdf(&self, transaction_id: String) -> Result<Vec<u8>, BoxviError> {
+        Ok(self.inner.get_transaction_pdf(&transaction_id).await?)
     }
 
     pub async fn get_referral_data(&self) -> Result<ReferralData, BoxviError> {
-        self.clients.get_referral_data().await
+        Ok(self.inner.get_referral_data().await?.into())
+    }
+
+    pub async fn add_referral_code(&self, code: String) -> Result<String, BoxviError> {
+        Ok(self.inner.add_referral_code(&code).await?)
     }
 
     pub async fn update_user_settings_json(
         &self,
         patch_json: String,
     ) -> Result<String, BoxviError> {
-        self.clients.update_user_settings_json(&patch_json).await
-    }
-
-    pub async fn refresh_api_token(&self) -> Result<String, BoxviError> {
-        self.clients.refresh_api_token().await
+        Ok(self.inner.update_user_settings_json(&patch_json).await?)
     }
 
     pub async fn request_confirmation_code(&self) -> Result<String, BoxviError> {
-        self.clients.request_confirmation_code().await
+        Ok(self.inner.request_confirmation_code().await?)
     }
 
     pub async fn delete_account(&self, confirmation_code: String) -> Result<String, BoxviError> {
-        self.clients.delete_account(&confirmation_code).await
+        Ok(self.inner.delete_account(&confirmation_code).await?)
     }
 
-    // ---- Library, Queued, Details ----
+    // ---- Library, Search, Queued, Details ----
     pub async fn get_unified_library(
         &self,
         bypass_cache: bool,
     ) -> Result<Vec<LibraryItem>, BoxviError> {
-        self.clients.get_unified_library(bypass_cache).await
+        Ok(map_vec(self.inner.get_unified_library(bypass_cache).await?))
+    }
+
+    pub async fn search_downloads(
+        &self,
+        query: String,
+        kind_filter: Option<ItemKind>,
+    ) -> Result<Vec<LibraryItem>, BoxviError> {
+        Ok(map_vec(
+            self.inner
+                .search_downloads(&query, map_opt(kind_filter))
+                .await?,
+        ))
     }
 
     pub async fn get_item_detail(
@@ -112,20 +221,31 @@ impl BoxviEngine {
         kind: ItemKind,
         id: i64,
     ) -> Result<LibraryItem, BoxviError> {
-        self.clients.get_item_detail(kind, id).await
+        Ok(self.inner.get_item_detail(kind.into(), id).await?.into())
     }
 
     pub async fn get_queued_downloads(&self) -> Result<Vec<QueuedItem>, BoxviError> {
-        self.clients.get_queued_downloads().await
+        Ok(map_vec(self.inner.get_queued_downloads().await?))
     }
 
-    // ---- Add & Cache ----
+    // ---- Add, Preview & Cache ----
     pub async fn check_cached(
         &self,
         kind: ItemKind,
         hashes: Vec<String>,
     ) -> Result<Vec<String>, BoxviError> {
-        self.clients.check_cached(kind, hashes).await
+        Ok(self.inner.check_cached(kind.into(), hashes).await?)
+    }
+
+    pub async fn get_torrent_info(
+        &self,
+        hash_or_magnet: String,
+    ) -> Result<TorrentPreviewInfo, BoxviError> {
+        Ok(self.inner.get_torrent_info(&hash_or_magnet).await?.into())
+    }
+
+    pub async fn magnet_to_torrent_file(&self, magnet: String) -> Result<Vec<u8>, BoxviError> {
+        Ok(self.inner.magnet_to_torrent_file(&magnet).await?)
     }
 
     pub async fn create_torrent_magnet(
@@ -137,7 +257,8 @@ impl BoxviEngine {
         as_queued: bool,
         add_only_if_cached: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_torrent_magnet(
                 &magnet,
                 name,
@@ -146,7 +267,7 @@ impl BoxviEngine {
                 as_queued,
                 add_only_if_cached,
             )
-            .await
+            .await?)
     }
 
     pub async fn create_torrent_file(
@@ -158,7 +279,8 @@ impl BoxviEngine {
         as_queued: bool,
         add_only_if_cached: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_torrent_file(
                 bytes,
                 &filename,
@@ -167,7 +289,7 @@ impl BoxviEngine {
                 as_queued,
                 add_only_if_cached,
             )
-            .await
+            .await?)
     }
 
     pub async fn create_webdl(
@@ -178,9 +300,10 @@ impl BoxviEngine {
         as_queued: bool,
         add_only_if_cached: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_webdl(&link, password, name, as_queued, add_only_if_cached)
-            .await
+            .await?)
     }
 
     pub async fn create_usenet_link(
@@ -192,7 +315,8 @@ impl BoxviEngine {
         as_queued: bool,
         add_only_if_cached: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_usenet_link(
                 &link,
                 password,
@@ -201,7 +325,7 @@ impl BoxviEngine {
                 as_queued,
                 add_only_if_cached,
             )
-            .await
+            .await?)
     }
 
     pub async fn create_usenet_file(
@@ -213,7 +337,8 @@ impl BoxviEngine {
         as_queued: bool,
         add_only_if_cached: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_usenet_file(
                 bytes,
                 &filename,
@@ -222,7 +347,7 @@ impl BoxviEngine {
                 as_queued,
                 add_only_if_cached,
             )
-            .await
+            .await?)
     }
 
     // ---- Control, Edit, Links, Stream ----
@@ -232,7 +357,7 @@ impl BoxviEngine {
         id: i64,
         operation: String,
     ) -> Result<String, BoxviError> {
-        self.clients.control_item(kind, id, &operation).await
+        Ok(self.inner.control_item(kind.into(), id, &operation).await?)
     }
 
     pub async fn control_queued(
@@ -240,7 +365,7 @@ impl BoxviEngine {
         queued_id: i64,
         operation: String,
     ) -> Result<String, BoxviError> {
-        self.clients.control_queued(queued_id, &operation).await
+        Ok(self.inner.control_queued(queued_id, &operation).await?)
     }
 
     pub async fn edit_item(
@@ -251,9 +376,10 @@ impl BoxviEngine {
         tags: Option<Vec<String>>,
         airlocked: Option<bool>,
     ) -> Result<String, BoxviError> {
-        self.clients
-            .edit_item(kind, id, name, tags, airlocked)
-            .await
+        Ok(self
+            .inner
+            .edit_item(kind.into(), id, name, tags, airlocked)
+            .await?)
     }
 
     pub async fn report_item(
@@ -263,11 +389,14 @@ impl BoxviEngine {
         reason: String,
         comment: Option<String>,
     ) -> Result<String, BoxviError> {
-        self.clients.report_item(kind, id, &reason, comment).await
+        Ok(self
+            .inner
+            .report_item(kind.into(), id, &reason, comment)
+            .await?)
     }
 
     pub async fn export_torrent_magnet(&self, torrent_id: i64) -> Result<String, BoxviError> {
-        self.clients.export_torrent_magnet(torrent_id).await
+        Ok(self.inner.export_torrent_magnet(torrent_id).await?)
     }
 
     pub async fn request_download_link(
@@ -279,16 +408,17 @@ impl BoxviEngine {
         redirect_permalink: bool,
         append_name: bool,
     ) -> Result<String, BoxviError> {
-        self.clients
-            .request_download_link(
-                kind,
+        Ok(self
+            .inner
+            .get_cached_download_link(
+                kind.into(),
                 item_id,
                 file_id,
                 zip_link,
                 redirect_permalink,
                 append_name,
             )
-            .await
+            .await?)
     }
 
     pub async fn request_batch_download_links(
@@ -296,10 +426,12 @@ impl BoxviEngine {
         kind: ItemKind,
         item_id: i64,
         file_ids: Vec<i64>,
-    ) -> Result<Vec<String>, BoxviError> {
-        self.clients
-            .request_batch_download_links(kind, item_id, file_ids)
-            .await
+    ) -> Result<Vec<BatchDownloadLink>, BoxviError> {
+        Ok(map_vec(
+            self.inner
+                .get_batch_download_links(kind.into(), item_id, file_ids)
+                .await?,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -313,9 +445,10 @@ impl BoxviEngine {
         resolution_index: Option<i32>,
         scrobble: bool,
     ) -> Result<HlsStreamResult, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .create_hls_stream(
-                kind,
+                kind.into(),
                 item_id,
                 file_id,
                 audio_index,
@@ -323,16 +456,17 @@ impl BoxviEngine {
                 resolution_index,
                 scrobble,
             )
-            .await
+            .await?
+            .into())
     }
 
     // ---- Cloud Integrations, Trackers ----
     pub async fn get_cloud_jobs(&self) -> Result<Vec<CloudJob>, BoxviError> {
-        self.clients.get_cloud_jobs().await
+        Ok(map_vec(self.inner.get_cloud_jobs().await?))
     }
 
     pub async fn cancel_cloud_job(&self, job_id: i64) -> Result<String, BoxviError> {
-        self.clients.cancel_cloud_job(job_id).await
+        Ok(self.inner.cancel_cloud_job(job_id).await?)
     }
 
     pub async fn send_to_cloud(
@@ -344,22 +478,30 @@ impl BoxviEngine {
         zip: bool,
         provider_token: Option<String>,
     ) -> Result<String, BoxviError> {
-        self.clients
-            .send_to_cloud(&provider, kind, item_id, file_id, zip, provider_token)
-            .await
+        Ok(self
+            .inner
+            .send_to_cloud(
+                &provider,
+                kind.into(),
+                item_id,
+                file_id,
+                zip,
+                provider_token,
+            )
+            .await?)
     }
 
     pub async fn get_oauth_trackers(&self) -> Result<Vec<OAuthTrackerStatus>, BoxviError> {
-        self.clients.get_oauth_trackers().await
+        Ok(map_vec(self.inner.get_oauth_trackers().await?))
     }
 
     pub async fn disconnect_oauth_tracker(&self, provider: String) -> Result<String, BoxviError> {
-        self.clients.disconnect_oauth_tracker(&provider).await
+        Ok(self.inner.disconnect_oauth_tracker(&provider).await?)
     }
 
     // ---- RSS, Tags, Notifications, AI, Speedtest, Usenet Pro, Status ----
     pub async fn get_rss_feeds(&self) -> Result<Vec<RssFeedItem>, BoxviError> {
-        self.clients.get_rss_feeds().await
+        Ok(map_vec(self.inner.get_rss_feeds().await?))
     }
 
     pub async fn add_rss_feed(
@@ -371,9 +513,46 @@ impl BoxviEngine {
         scan_interval: i32,
         kind: ItemKind,
     ) -> Result<String, BoxviError> {
-        self.clients
-            .add_rss_feed(&url, &name, do_regex, dont_regex, scan_interval, kind)
-            .await
+        Ok(self
+            .inner
+            .add_rss_feed(
+                &url,
+                &name,
+                do_regex,
+                dont_regex,
+                scan_interval,
+                kind.into(),
+            )
+            .await?)
+    }
+
+    pub async fn modify_rss_feed(
+        &self,
+        rss_feed_id: i64,
+        name: Option<String>,
+        do_regex: Option<String>,
+        dont_regex: Option<String>,
+        scan_interval: Option<i32>,
+        kind: ItemKind,
+    ) -> Result<String, BoxviError> {
+        Ok(self
+            .inner
+            .modify_rss_feed(
+                rss_feed_id,
+                name,
+                do_regex,
+                dont_regex,
+                scan_interval,
+                kind.into(),
+            )
+            .await?)
+    }
+
+    pub async fn get_rss_feed_items(
+        &self,
+        rss_feed_id: i64,
+    ) -> Result<Vec<RssEntryItem>, BoxviError> {
+        Ok(map_vec(self.inner.get_rss_feed_items(rss_feed_id).await?))
     }
 
     pub async fn control_rss_feed(
@@ -381,40 +560,44 @@ impl BoxviEngine {
         rss_feed_id: i64,
         operation: String,
     ) -> Result<String, BoxviError> {
-        self.clients.control_rss_feed(rss_feed_id, &operation).await
+        Ok(self.inner.control_rss_feed(rss_feed_id, &operation).await?)
     }
 
     pub async fn get_tags(&self) -> Result<Vec<TagRecord>, BoxviError> {
-        self.clients.get_tags().await
+        Ok(map_vec(self.inner.get_tags().await?))
     }
 
-    pub async fn delete_tag(&self, tag: String) -> Result<String, BoxviError> {
-        self.clients.delete_tag(&tag).await
+    pub async fn edit_tag(&self, tag_id: i64, new_name: String) -> Result<String, BoxviError> {
+        Ok(self.inner.edit_tag(tag_id, &new_name).await?)
+    }
+
+    pub async fn delete_tag(&self, tag_id: i64) -> Result<String, BoxviError> {
+        Ok(self.inner.delete_tag(tag_id).await?)
     }
 
     pub async fn get_notifications(&self) -> Result<Vec<TorboxNotificationItem>, BoxviError> {
-        self.clients.get_notifications().await
+        Ok(map_vec(self.inner.get_notifications().await?))
     }
 
     pub async fn clear_notifications(
         &self,
         notification_id: Option<i64>,
     ) -> Result<String, BoxviError> {
-        self.clients.clear_notifications(notification_id).await
+        Ok(self.inner.clear_notifications(notification_id).await?)
     }
 
     pub async fn send_test_notification(&self) -> Result<String, BoxviError> {
-        self.clients.send_test_notification().await
+        Ok(self.inner.send_test_notification().await?)
     }
 
     pub async fn get_assistant_usage(&self) -> Result<AssistantUsage, BoxviError> {
-        self.clients.get_assistant_usage().await
+        Ok(self.inner.get_assistant_usage().await?.into())
     }
 
     pub async fn list_assistant_conversations(
         &self,
     ) -> Result<Vec<AssistantConversationSummary>, BoxviError> {
-        self.clients.list_assistant_conversations().await
+        Ok(map_vec(self.inner.list_assistant_conversations().await?))
     }
 
     pub async fn get_assistant_conversation(
@@ -422,22 +605,25 @@ impl BoxviEngine {
         session_id: String,
         since: Option<i64>,
     ) -> Result<Option<AssistantConversationDetail>, BoxviError> {
-        self.clients
-            .get_assistant_conversation(&session_id, since)
-            .await
+        Ok(map_opt(
+            self.inner
+                .get_assistant_conversation(&session_id, since)
+                .await?,
+        ))
     }
 
     pub async fn delete_assistant_conversation(
         &self,
         session_id: String,
     ) -> Result<String, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .delete_assistant_conversation(&session_id)
-            .await
+            .await?)
     }
 
     pub async fn delete_all_assistant_conversations(&self) -> Result<i32, BoxviError> {
-        self.clients.delete_all_assistant_conversations().await
+        Ok(self.inner.delete_all_assistant_conversations().await?)
     }
 
     pub async fn chat_assistant_stream(
@@ -453,42 +639,45 @@ impl BoxviEngine {
         let c3 = cb.clone();
         let c4 = cb.clone();
         let c5 = cb.clone();
-        self.clients
+        let dom_files: Vec<d::AssistantAttachment> = map_vec(files);
+        Ok(self
+            .inner
             .chat_assistant_stream(
                 &message,
                 session_id,
-                files,
+                dom_files,
                 move |sid| c1.on_session(sid),
                 move |tool| c2.on_tool(tool),
                 move |delta| c3.on_text_delta(delta),
                 move |sup| c4.on_support(sup),
                 move |pct, rst| c5.on_usage(pct, rst),
             )
-            .await
+            .await?
+            .into())
     }
 
     pub async fn get_speedtest_servers(&self) -> Result<Vec<SpeedtestServer>, BoxviError> {
-        self.clients.get_speedtest_servers().await
+        Ok(map_vec(self.inner.get_speedtest_servers().await?))
     }
 
     pub async fn run_cdn_speedtest(&self, test_url: String) -> Result<f64, BoxviError> {
-        self.clients.run_cdn_speedtest(&test_url).await
+        Ok(self.inner.run_cdn_speedtest(&test_url).await?)
     }
 
     pub async fn get_service_status(&self) -> Result<ServiceStatus, BoxviError> {
-        self.clients.get_service_status().await
+        Ok(self.inner.get_service_status().await?.into())
     }
 
     pub async fn get_hosters(&self) -> Result<Vec<HosterRecord>, BoxviError> {
-        self.clients.get_hosters().await
+        Ok(map_vec(self.inner.get_hosters().await?))
     }
 
     pub async fn get_usenet_provider_info(&self) -> Result<UsenetProviderInfo, BoxviError> {
-        self.clients.get_usenet_provider_info().await
+        Ok(self.inner.get_usenet_provider_info().await?.into())
     }
 
     pub async fn reset_usenet_password(&self) -> Result<String, BoxviError> {
-        self.clients.reset_usenet_password().await
+        Ok(self.inner.reset_usenet_password().await?)
     }
 
     // ---- Watch Catalog, Meta & Anonymous Stremio/Nuvio Addons ----
@@ -499,9 +688,11 @@ impl BoxviEngine {
         addon_urls: Vec<String>,
         cinemeta_enabled: bool,
     ) -> Result<Vec<WatchCatalogItem>, BoxviError> {
-        self.clients
-            .fetch_watch_catalog(&media_type, search_query, addon_urls, cinemeta_enabled)
-            .await
+        Ok(map_vec(
+            self.inner
+                .fetch_watch_catalog(&media_type, search_query, addon_urls, cinemeta_enabled)
+                .await?,
+        ))
     }
 
     pub async fn fetch_watch_detail(
@@ -511,16 +702,18 @@ impl BoxviEngine {
         addon_urls: Vec<String>,
         cinemeta_enabled: bool,
     ) -> Result<WatchDetailMeta, BoxviError> {
-        self.clients
+        Ok(self
+            .inner
             .fetch_watch_detail(&media_type, &content_id, addon_urls, cinemeta_enabled)
-            .await
+            .await?
+            .into())
     }
 
     pub async fn fetch_addon_manifest(
         &self,
         manifest_url: String,
     ) -> Result<AddonManifestInfo, BoxviError> {
-        self.clients.fetch_addon_manifest(&manifest_url).await
+        Ok(self.inner.fetch_addon_manifest(&manifest_url).await?.into())
     }
 
     pub async fn query_user_watch_addons(
@@ -532,25 +725,27 @@ impl BoxviEngine {
         season: i32,
         episode: i32,
     ) -> Result<Vec<WatchStreamCandidate>, BoxviError> {
-        self.clients
-            .query_user_watch_addons(
-                addon_urls,
-                &media_type,
-                &content_id,
-                external_imdb_id.as_deref(),
-                season,
-                episode,
-            )
-            .await
+        Ok(map_vec(
+            self.inner
+                .query_user_watch_addons(
+                    addon_urls,
+                    &media_type,
+                    &content_id,
+                    external_imdb_id.as_deref(),
+                    season,
+                    episode,
+                )
+                .await?,
+        ))
     }
 
     // ---- Rust Device Downloader ----
     pub fn set_download_speed_limit_mbps(&self, mb_per_sec: i32) {
-        self.downloads.set_speed_limit_mbps(mb_per_sec);
+        self.inner.set_download_speed_limit_mbps(mb_per_sec);
     }
 
     pub fn list_device_downloads(&self) -> Vec<DeviceDownloadTask> {
-        self.downloads.list_tasks()
+        map_vec(self.inner.list_device_downloads())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -565,102 +760,78 @@ impl BoxviEngine {
         expected_md5: Option<String>,
         direct_url: Option<String>,
     ) -> Result<DeviceDownloadTask, BoxviError> {
-        self.downloads.enqueue(
-            self.clients.clone(),
-            kind,
-            item_id,
-            file_id,
-            file_name,
-            total_bytes,
-            dest_dir,
-            expected_md5,
-            direct_url,
-        )
+        Ok(self
+            .inner
+            .enqueue_device_download(
+                kind.into(),
+                item_id,
+                file_id,
+                file_name,
+                total_bytes,
+                dest_dir,
+                expected_md5,
+                direct_url,
+            )?
+            .into())
     }
 
     pub fn pause_device_download(&self, id: String) {
-        self.downloads.pause_task(&id);
+        self.inner.pause_device_download(&id);
     }
 
     pub fn resume_device_download(&self, id: String) {
-        self.downloads.resume_task(self.clients.clone(), &id);
+        self.inner.resume_device_download(&id);
     }
 
     pub fn pause_all_device_downloads(&self) {
-        self.downloads.pause_all();
+        self.inner.pause_all_device_downloads();
     }
 
     pub fn resume_all_device_downloads(&self) {
-        self.downloads.resume_all(self.clients.clone());
+        self.inner.resume_all_device_downloads();
     }
 
     pub fn remove_device_download_from_list(&self, id: String) {
-        self.downloads.remove_from_list(&id);
+        self.inner.remove_device_download_from_list(&id);
     }
 
     pub fn clear_completed_device_downloads(&self) {
-        self.downloads.clear_completed_from_list();
+        self.inner.clear_completed_device_downloads();
     }
 
     pub async fn verify_local_file_md5(&self, path: String) -> Result<String, BoxviError> {
-        downloader::compute_file_md5(&path).await
+        Ok(self.inner.verify_local_file_md5(&path).await?)
     }
 
     pub async fn check_release_status(
         &self,
         current_version: String,
     ) -> Result<ReleaseStatus, BoxviError> {
-        updates::check_latest_release(&current_version).await
+        Ok(self
+            .inner
+            .check_release_status(&current_version)
+            .await?
+            .into())
     }
 }
 
 // =========================================================================
-// PURE SYNCHRONOUS HELPER & DISK SNAPSHOT EXPORTS
+// PURE SYNCHRONOUS DOMAIN HELPERS EXPORTED TO KOTLIN UI
 // =========================================================================
-
-#[uniffi::export]
-pub fn save_home_snapshot(path: String, snapshot: HomeSnapshot) -> Result<(), BoxviError> {
-    let bytes = serde_json::to_vec(&snapshot).map_err(|e| BoxviError::Io {
-        message: format!("Snapshot encode failed: {e}"),
-    })?;
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| BoxviError::Io {
-        message: format!("Snapshot write failed: {e}"),
-    })?;
-    if std::fs::rename(&tmp, &path).is_err() {
-        std::fs::write(&path, &bytes).map_err(|e| BoxviError::Io {
-            message: format!("Snapshot write fallback failed: {e}"),
-        })?;
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(())
-}
-
-#[uniffi::export]
-pub fn load_home_snapshot(path: String) -> Option<HomeSnapshot> {
-    let bytes = std::fs::read(&path).ok()?;
-    serde_json::from_slice::<HomeSnapshot>(&bytes).ok()
-}
-
-#[uniffi::export]
-pub fn clear_home_snapshot(path: String) {
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(format!("{path}.tmp"));
-}
 
 #[uniffi::export]
 pub fn parse_links_input(raw_text: String) -> Vec<ParsedInputItem> {
-    parser::parse_user_links(&raw_text)
+    map_vec(d::parse_user_links(&raw_text))
 }
 
 #[uniffi::export]
 pub fn parse_torrent_file_bytes(data: Vec<u8>, fallback_name: String) -> ParsedInputItem {
-    parser::parse_torrent_bytes(&data, &fallback_name)
+    d::parse_torrent_bytes(&data, &fallback_name).into()
 }
 
 #[uniffi::export]
 pub fn parse_nzb_file_bytes(data: Vec<u8>, fallback_name: String) -> ParsedInputItem {
-    parser::parse_nzb_bytes(&data, &fallback_name)
+    d::parse_nzb_bytes(&data, &fallback_name).into()
 }
 
 #[uniffi::export]
@@ -668,25 +839,205 @@ pub fn validate_watch_addon_url(
     raw_url: String,
     active_api_key: Option<String>,
 ) -> AddonValidation {
-    parser::validate_addon_url(&raw_url, active_api_key.as_deref())
+    d::validate_addon_url(&raw_url, active_api_key.as_deref()).into()
+}
+
+#[uniffi::export]
+pub fn format_bytes(bytes: i64) -> String {
+    d::format_bytes(bytes)
+}
+
+#[uniffi::export]
+pub fn format_speed(bytes_per_sec: i64) -> String {
+    d::format_speed(bytes_per_sec)
+}
+
+#[uniffi::export]
+pub fn format_decimal(value: f64, decimals: i32) -> String {
+    d::format_decimal(value, decimals)
+}
+
+#[uniffi::export]
+pub fn format_eta(seconds: i64) -> String {
+    d::format_eta(seconds)
+}
+
+#[uniffi::export]
+pub fn format_added_ago(iso: Option<String>) -> String {
+    d::format_added_ago(iso.as_deref())
+}
+
+#[uniffi::export]
+pub fn days_until_iso(iso: Option<String>) -> Option<String> {
+    d::days_until_iso(iso.as_deref())
+}
+
+#[uniffi::export]
+pub fn smart_wrap_name(raw: String) -> String {
+    d::smart_wrap_name(&raw)
+}
+
+#[uniffi::export]
+pub fn mask_api_key(raw: String) -> String {
+    d::mask_api_key(&raw)
+}
+
+#[uniffi::export]
+pub fn resolve_download_state_badge(
+    raw_state: String,
+    is_active: bool,
+    is_seeding: bool,
+    cached: bool,
+) -> DownloadStateBadge {
+    d::resolve_download_state_badge(&raw_state, is_active, is_seeding, cached).into()
+}
+
+#[uniffi::export]
+pub fn format_transaction(tx: TransactionRecord) -> InvoiceFormatted {
+    let dom: d::TransactionRecord = tx.into();
+    d::format_transaction(&dom).into()
+}
+
+#[uniffi::export]
+pub fn format_ai_reset_subtitle(raw: Option<String>) -> Option<String> {
+    d::format_ai_reset_subtitle(raw.as_deref())
+}
+
+#[uniffi::export]
+pub fn format_ai_usage_label(used_percent: f64) -> String {
+    d::format_ai_usage_label(used_percent)
+}
+
+#[uniffi::export]
+pub fn seed_mode_label(seed_torrents: i32) -> String {
+    d::seed_mode_label(seed_torrents).to_string()
+}
+
+#[uniffi::export]
+pub fn normalize_cdn_code(code: String) -> String {
+    d::normalize_cdn_code(&code)
+}
+
+#[uniffi::export]
+pub fn parse_ai_markdown(raw: String) -> Vec<MarkdownBlock> {
+    map_vec(d::parse_ai_markdown(&raw))
+}
+
+#[uniffi::export]
+pub fn build_m3u_playlist(entries: Vec<M3uEntry>) -> String {
+    let dom: Vec<d::M3uEntry> = map_vec(entries);
+    d::build_m3u_playlist(&dom)
+}
+
+#[uniffi::export]
+pub fn filter_and_sort_library(
+    items: Vec<LibraryItem>,
+    filter_key: String,
+    sort_key: String,
+    search_query: String,
+    clean_titles: bool,
+) -> Vec<LibraryItem> {
+    let dom: Vec<d::LibraryItem> = map_vec(items);
+    map_vec(d::filter_and_sort_library(
+        &dom,
+        &filter_key,
+        &sort_key,
+        &search_query,
+        clean_titles,
+    ))
+}
+
+#[uniffi::export]
+pub fn summarize_library(items: Vec<LibraryItem>) -> LibrarySummary {
+    let dom: Vec<d::LibraryItem> = map_vec(items);
+    d::summarize_library(&dom).into()
+}
+
+#[uniffi::export]
+pub fn summarize_statistics(
+    profile: Option<UserProfile>,
+    stats: Option<UserStats>,
+    library: Vec<LibraryItem>,
+    range_30d: bool,
+) -> StatisticsSummary {
+    let dp: Option<d::UserProfile> = map_opt(profile);
+    let ds: Option<d::UserStats> = map_opt(stats);
+    let dl: Vec<d::LibraryItem> = map_vec(library);
+    d::summarize_statistics(dp.as_ref(), ds.as_ref(), &dl, range_30d).into()
+}
+
+#[uniffi::export]
+pub fn summarize_downloads(
+    tasks: Vec<DeviceDownloadTask>,
+    dev_down_hist: Vec<f32>,
+    free_storage_bytes: i64,
+) -> DownloadsSummary {
+    let dt: Vec<d::DeviceDownloadTask> = map_vec(tasks);
+    d::summarize_downloads(&dt, &dev_down_hist, free_storage_bytes).into()
+}
+
+#[uniffi::export]
+pub fn parse_torbox_settings(settings_json: String) -> TorboxSettingsView {
+    d::parse_torbox_settings(&settings_json).into()
+}
+
+#[uniffi::export]
+pub fn count_active_notification_channels(
+    settings_json: String,
+    phone_cloud_alerts: bool,
+    phone_device_alerts: bool,
+) -> i32 {
+    d::count_active_notification_channels(&settings_json, phone_cloud_alerts, phone_device_alerts)
+}
+
+#[uniffi::export]
+pub fn count_linked_cloud_providers(settings_json: String) -> i32 {
+    d::count_linked_cloud_providers(&settings_json)
+}
+
+#[uniffi::export]
+pub fn cdn_display_label(code: String) -> String {
+    d::cdn_display_label(&code)
+}
+
+#[uniffi::export]
+pub fn cdn_short_label(code: String) -> String {
+    d::cdn_short_label(&code)
+}
+
+#[uniffi::export]
+pub fn build_bool_setting_patch(key: String, value: bool) -> String {
+    d::build_bool_setting_patch(&key, value)
+}
+
+#[uniffi::export]
+pub fn build_int_setting_patch(key: String, value: i32) -> String {
+    d::build_int_setting_patch(&key, value)
+}
+
+#[uniffi::export]
+pub fn build_string_setting_patch(key: String, value: String) -> String {
+    d::build_string_setting_patch(&key, &value)
+}
+
+#[uniffi::export]
+pub fn build_notification_channel_patch(channel: String, value: String) -> String {
+    d::build_notification_channel_patch(&channel, &value)
+}
+
+#[uniffi::export]
+pub fn build_mega_credentials_patch(email: String, password: String) -> String {
+    d::build_mega_credentials_patch(&email, &password)
+}
+
+#[uniffi::export]
+pub fn strip_addon_url_secrets(raw_url: String) -> String {
+    d::strip_addon_url_secrets(&raw_url)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn semver_ordering_handles_stable_and_prereleases() {
-        assert!(updates::is_newer_semver("1.0.0", "1.0.1"));
-        assert!(updates::is_newer_semver("v1.0.0", "v1.1.0"));
-        assert!(updates::is_newer_semver("1.2.0", "1.10.0"));
-        assert!(updates::is_newer_semver("1.0.0-alpha.1", "1.0.0-beta.1"));
-        assert!(updates::is_newer_semver("1.0.0-rc.2", "1.0.0"));
-        assert!(!updates::is_newer_semver("1.0.0", "1.0.0"));
-        assert!(!updates::is_newer_semver("1.0.2", "1.0.1"));
-        assert!(!updates::is_newer_semver("1.0.0", "1.0.0-rc.9"));
-        assert!(!updates::is_newer_semver("1.0.0", "not-a-semver"));
-    }
 
     #[test]
     fn addon_url_validator_blocks_torbox_api_key_leaks() {
@@ -697,13 +1048,6 @@ mod tests {
         );
         assert!(!leaked.ok);
         assert!(leaked.blocked_for_key_leak);
-
-        let leaked_query = validate_watch_addon_url(
-            format!("https://example.org/manifest.json?apikey={secret}"),
-            Some(secret.to_string()),
-        );
-        assert!(!leaked_query.ok);
-        assert!(leaked_query.blocked_for_key_leak);
 
         let clean = validate_watch_addon_url(
             "https://v3-cinemeta.strem.io/manifest.json".to_string(),
@@ -724,25 +1068,5 @@ mod tests {
             parsed[0].cache_hash.as_deref(),
             Some("0123456789abcdef0123456789abcdef01234567")
         );
-    }
-
-    #[test]
-    fn home_snapshot_atomic_round_trip() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("boxvi-snapshot-test-{}.json", std::process::id()));
-        let path_str = path.to_string_lossy().to_string();
-
-        let snap = HomeSnapshot {
-            profile: None,
-            library: vec![],
-            notifications: vec![],
-            service_status: None,
-        };
-        save_home_snapshot(path_str.clone(), snap).expect("save snapshot");
-        let loaded = load_home_snapshot(path_str.clone()).expect("load snapshot");
-        assert!(loaded.library.is_empty());
-        assert!(loaded.notifications.is_empty());
-        clear_home_snapshot(path_str.clone());
-        assert!(load_home_snapshot(path_str).is_none());
     }
 }

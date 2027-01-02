@@ -7,8 +7,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,12 +30,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import dev.boxvi.android.core.LibraryItem
-import dev.boxvi.android.core.WatchCatalogItem
-import dev.boxvi.android.data.ContinueWatchingEntry
+import dev.boxvi.android.core.*
 import dev.boxvi.android.ui.components.*
 import dev.boxvi.android.ui.theme.LocalBoxviColors
-import dev.boxvi.android.util.formatBytes
 import dev.boxvi.android.viewmodel.BoxviUiState
 import dev.boxvi.android.viewmodel.BoxviViewModel
 import dev.boxvi.android.viewmodel.SubRoute
@@ -45,20 +44,12 @@ private val FALLBACK_POSTER_GRADIENTS = listOf(
     listOf(Color(0xFF4A1D3D), Color(0xFF2B1026), Color(0xFF150814))
 )
 
-/**
- * Approved Watch screen (1:1 with boxvi_interactive_demo.html + user Watch feedback):
- * - Minimal "Watch" header ONLY (no Sources button — addons & trackers live in Settings!)
- * - Slim 42dp BoxviSearchBar (zero OutlinedTextField bloat)
- * - Cinematic Continue Watching card with poster thumbnail + slim gradient progress + circular Play button
- * - ConnectedButtonBar (Movies · Series · In Library)
- * - "Ready in Your Library" HD poster carousel with unobstructed artwork (no quality/library overlay badges)
- * - Popular Movies/Series 2-column poster grid with dedicated bottom caption panel
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WatchScreen(
     ui: BoxviUiState,
-    vm: BoxviViewModel
+    vm: BoxviViewModel,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val c = LocalBoxviColors.current
     var search by remember { mutableStateOf("") }
@@ -83,7 +74,6 @@ fun WatchScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.bg)) {
-        // Minimal Watch Header pinned cleanly above the Bilet x Tarama printer slot (zero search overlap!)
         Text(
             text = "Watch",
             color = c.text,
@@ -105,6 +95,7 @@ fun WatchScreen(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp, start = 16.dp, end = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -496,8 +487,8 @@ private fun LibraryPosterCard(
     Box(
         modifier = modifier
             .height(height)
-            .boxviPressClickable(pressedScale = 0.97f, onClick = onClick)
             .clip(shape)
+            .boxviPressClickable(pressedScale = 0.97f, onClick = onClick)
             .background(Brush.verticalGradient(grad))
             .border(0.9.dp, Color(0x28FFFFFF), shape)
     ) {

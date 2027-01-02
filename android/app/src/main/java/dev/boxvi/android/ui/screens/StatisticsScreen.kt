@@ -20,12 +20,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.boxvi.android.core.ItemKind
+import dev.boxvi.android.core.*
 import dev.boxvi.android.ui.components.*
 import dev.boxvi.android.ui.theme.LocalBoxviColors
-import dev.boxvi.android.util.formatBytes
-import dev.boxvi.android.util.formatDecimal
-import dev.boxvi.android.util.formatSpeed
 import dev.boxvi.android.viewmodel.BoxviUiState
 import dev.boxvi.android.viewmodel.BoxviViewModel
 import dev.boxvi.android.viewmodel.SubRoute
@@ -47,30 +44,15 @@ fun StatisticsScreen(
         vm.loadStatistics(groupings[groupIdx])
     }
 
-    val activeItems = remember(ui.library) { ui.library.filter { it.isActive } }
-    val downBps = activeItems.sumOf { it.downloadSpeed }
-    val upBps = ui.library.sumOf { it.uploadSpeed }
-    val slotLimit = ui.profile?.activeSlotsLimit ?: 10
-
-    val monthDl = ui.userStats?.monthDownloadedBytes ?: 0L
-    val allTimeDl = maxOf(
-        ui.profile?.totalBytesDownloaded ?: 0L,
-        ui.userStats?.totalDownloadedBytes ?: 0L,
-        monthDl
-    )
-    val allTimeUl = maxOf(
-        ui.profile?.totalBytesUploaded ?: 0L,
-        ui.userStats?.totalUploadedBytes ?: 0L
-    )
-    val monthUl = if (allTimeDl > 0 && monthDl > 0 && allTimeDl > monthDl) {
-        ((allTimeUl.toDouble() / allTimeDl.toDouble()) * monthDl.toDouble()).toLong()
-    } else {
-        allTimeUl
+    val summary = remember(ui.profile, ui.userStats, ui.library, range30d) {
+        summarizeStatistics(ui.profile, ui.userStats, ui.library, range30d)
     }
-
-    val shownDl = if (range30d) monthDl else allTimeDl
-    val shownUl = if (range30d) monthUl else allTimeUl
-    val shownRatio = if (shownDl > 0L) shownUl.toDouble() / shownDl.toDouble() else 0.0
+    val downBps = summary.downBps
+    val upBps = summary.upBps
+    val slotLimit = ui.profile?.activeSlotsLimit ?: 10
+    val shownDl = summary.shownDownloadedBytes
+    val shownUl = summary.shownUploadedBytes
+    val shownRatio = summary.shownRatio
 
     Column(
         modifier = Modifier
@@ -97,8 +79,8 @@ fun StatisticsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 36.dp, top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-            item {
-                RadialHeroCard(borderColor = c.accentCyan.copy(alpha = 0.34f)) {
+                item {
+                    RadialHeroCard(borderColor = c.accentCyan.copy(alpha = 0.34f)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -115,7 +97,7 @@ fun StatisticsScreen(
                             }
                             Column(modifier = Modifier.weight(0.78f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("Slots", color = c.textMuted, fontSize = 11.5.sp)
-                                Text("${activeItems.size} / $slotLimit", color = c.accentPink, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                Text("${summary.activeCount} / $slotLimit", color = c.accentPink, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                             }
                         }
                     }
@@ -254,7 +236,7 @@ fun StatisticsScreen(
                         ?: (1024L * 1024 * 1024 * 1024)
                     val pct = (used.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
                     val pctInt = (pct * 100f).toInt()
-                    val serverLabel = ui.speedtestServers.firstOrNull()?.name ?: "Auto"
+                    val serverLabel = cdnDisplayLabel(ui.torboxSettings.cdnSelection)
 
                     BoxviCard(radius = 22.dp) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -284,23 +266,23 @@ fun StatisticsScreen(
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("Download Server", color = c.textMuted, fontSize = 12.sp)
+                                    Text("Download Server (CDN)", color = c.textMuted, fontSize = 12.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(serverLabel, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        ui.lastSpeedtestMbps?.let { mbps ->
-                                            Text("· ${formatDecimal(mbps, 1)} MB/s", color = c.accentGreen, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        ui.lastCdnBenchmark?.let { bench ->
+                                            Text("· ${bench.pingMs} ms · ${formatDecimal(bench.speedMbps, 1)} MB/s", color = c.accentGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .boxviPressClickable(pressedScale = 0.94f) { vm.runSpeedTest() }
                                         .clip(CircleShape)
-                                        .background(c.accentGreen.copy(alpha = 0.22f))
+                                        .background(c.accentGreen.copy(alpha = 0.20f))
                                         .border(0.6.dp, c.accentGreen.copy(alpha = 0.36f), CircleShape)
+                                        .boxviPressClickable(pressedScale = 0.94f) { vm.openSubRoute(SubRoute.SettingsPage("cdn")) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp)
                                 ) {
-                                    Text("Test", color = c.accentGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Change", color = c.accentGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -317,7 +299,7 @@ fun StatisticsScreen(
                             title = "RSS Feeds",
                             subtitle = "$activeRss active · Auto",
                             modifier = Modifier.weight(1f)
-                        ) { vm.openSubRoute(SubRoute.SettingsPage("rssTags")) }
+                        ) { vm.openSubRoute(SubRoute.SettingsPage("rssTools")) }
 
                         BentoShortcutCard(
                             icon = Icons.Rounded.CloudUpload,
@@ -347,8 +329,8 @@ private fun BentoShortcutCard(
     val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = modifier
-            .boxviPressClickable(pressedScale = 0.96f) { onClick() }
             .clip(shape)
+            .boxviPressClickable(pressedScale = 0.96f) { onClick() }
             .background(
                 if (isMono) Brush.linearGradient(listOf(c.surface, c.surface))
                 else Brush.linearGradient(listOf(tint.copy(alpha = 0.16f), c.surface))
@@ -381,8 +363,8 @@ private fun RangePill(label: String, active: Boolean, onClick: () -> Unit) {
     val c = LocalBoxviColors.current
     Box(
         modifier = Modifier
-            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .clip(CircleShape)
+            .boxviPressClickable(pressedScale = 0.94f) { onClick() }
             .background(if (active) c.accentCyan.copy(alpha = 0.22f) else Color.Transparent)
             .padding(horizontal = 12.dp, vertical = 5.dp)
     ) {
@@ -418,8 +400,8 @@ private fun SourceCountTile(label: String, count: Int, tint: Color, modifier: Mo
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
-            .boxviPressClickable(pressedScale = 0.96f) { onClick() }
             .clip(shape)
+            .boxviPressClickable(pressedScale = 0.96f) { onClick() }
             .background(if (isMono) c.surfaceHigh else tint.copy(alpha = 0.16f))
             .border(0.85.dp, if (isMono) c.borderStrong else tint.copy(alpha = 0.30f), shape)
             .padding(12.dp),

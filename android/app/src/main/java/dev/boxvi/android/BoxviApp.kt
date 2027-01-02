@@ -9,8 +9,6 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
 import dev.boxvi.android.core.BoxviEngine
-import dev.boxvi.android.data.AppPrefs
-import dev.boxvi.android.data.HomeCacheStore
 import dev.boxvi.android.data.SecureVault
 
 class BoxviApp : Application(), SingletonImageLoader.Factory {
@@ -18,9 +16,10 @@ class BoxviApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         instance = this
         vault = SecureVault(this)
-        prefs = AppPrefs(this)
-        cache = HomeCacheStore(this)
         engine = BoxviEngine()
+        runCatching {
+            engine.initStorage(filesDir.resolve("boxvi_state").absolutePath)
+        }
         vault.loadApiKey()?.let { engine.setApiKey(it) }
     }
 
@@ -45,10 +44,6 @@ class BoxviApp : Application(), SingletonImageLoader.Factory {
         lateinit var instance: BoxviApp
             private set
         lateinit var vault: SecureVault
-            private set
-        lateinit var prefs: AppPrefs
-            private set
-        lateinit var cache: HomeCacheStore
             private set
         lateinit var engine: BoxviEngine
             private set

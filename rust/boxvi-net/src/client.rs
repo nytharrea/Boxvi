@@ -8,8 +8,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use reqwest::{Client, Method, multipart, redirect};
 use serde_json::{Value, json};
 
-use crate::models::*;
-use crate::parser::{is_subtitle_filename, is_video_filename, parse_release_title};
+use boxvi_domain::*;
 
 const TORBOX_API_BASE: &str = "https://api.torbox.app";
 const TORBOX_API_HOST: &str = "api.torbox.app";
@@ -524,30 +523,69 @@ impl ApiClients {
         Ok(s_opt_str(&val, "detail").unwrap_or_else(|| "Settings updated".into()))
     }
 
-    pub async fn refresh_api_token(&self) -> Result<String, BoxviError> {
+    pub async fn get_transaction_pdf(&self, transaction_id: &str) -> Result<Vec<u8>, BoxviError> {
+        let tx_id = transaction_id.trim();
+        if tx_id.is_empty() {
+            return Err(BoxviError::Validation {
+                message: "Transaction ID is required.".into(),
+            });
+        }
+        let key = self.require_key()?;
+        let mut url = self.build_torbox_url("/v1/api/user/transaction/pdf")?;
+        url.query_pairs_mut().append_pair("transaction_id", tx_id);
+        let resp = self
+            .torbox
+            .get(url)
+            .header(USER_AGENT, BOXVI_UA)
+            .header(AUTHORIZATION, format!("Bearer {key}"))
+            .send()
+            .await
+            .map_err(|e| BoxviError::Network {
+                message: format!("Connection error: {e}"),
+            })?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| BoxviError::Network {
+            message: e.to_string(),
+        })?;
+        if status >= 400 {
+            let msg = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| s_opt_str(&v, "detail"))
+                .unwrap_or_else(|| format!("Could not fetch invoice PDF (HTTP {status})"));
+            return Err(BoxviError::Api {
+                message: msg,
+                code: None,
+                status,
+            });
+        }
+        if bytes.is_empty() {
+            return Err(BoxviError::Api {
+                message: "Invoice PDF was empty.".into(),
+                code: None,
+                status: 500,
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
+    pub async fn add_referral_code(&self, referral_code: &str) -> Result<String, BoxviError> {
+        let code = referral_code.trim();
+        if code.is_empty() {
+            return Err(BoxviError::Validation {
+                message: "Enter a TorBox referral code.".into(),
+            });
+        }
         let val = self
             .torbox_json(
                 Method::POST,
-                "/v1/api/user/refreshtoken",
-                &[],
+                "/v1/api/user/addreferral",
+                &[("referral", code.to_string())],
                 Some(json!({})),
                 true,
                 None,
             )
             .await?;
-        let new_tok = val
-            .pointer("/data/api_token")
-            .or_else(|| val.pointer("/data/token"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| BoxviError::Api {
-                message: s_opt_str(&val, "detail")
-                    .unwrap_or_else(|| "Could not rotate API key".into()),
-                code: None,
-                status: 500,
-            })?;
-        self.set_api_key(Some(new_tok.clone()));
-        Ok(new_tok)
+        Ok(s_opt_str(&val, "detail").unwrap_or_else(|| "Referral code applied".into()))
     }
 
     pub async fn request_confirmation_code(&self) -> Result<String, BoxviError> {
@@ -798,6 +836,112 @@ impl ApiClients {
         Ok(self.stabilize_library(items))
     }
 
+    /// TorBox v9.3.1 lightweight active-only polling (`active=true&files=false`)
+    /// so background and foreground refresh ticks stay tiny and instantaneous.
+    pub async fn get_active_library_light(&self) -> Result<Vec<LibraryItem>, BoxviError> {
+        let q = [
+            ("active", "true".to_string()),
+            ("files", "false".to_string()),
+            ("bypass_cache", "true".to_string()),
+            ("limit", "200".to_string()),
+        ];
+        if let Ok(val) = self
+            .torbox_json(
+                Method::GET,
+                "/v1/api/downloads/mylist",
+                &q,
+                None,
+                true,
+                None,
+            )
+            .await
+        {
+            let data = val.get("data").unwrap_or(&Value::Null);
+            let mut items = Vec::new();
+            if let Some(arr) = data.as_array() {
+                for raw in arr {
+                    let k = ItemKind::from_str_loose(&s_str(raw, "download_type"));
+                    items.push(parse_library_item(raw, k));
+                }
+                return Ok(self.stabilize_library(items));
+            } else if let Some(obj) = data.as_object() {
+                for (key, kind) in [
+                    ("torrents", ItemKind::Torrent),
+                    ("usenet", ItemKind::Usenet),
+                    ("webdl", ItemKind::Webdl),
+                    ("webdownloads", ItemKind::Webdl),
+                ] {
+                    if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+                        for raw in arr {
+                            items.push(parse_library_item(raw, kind));
+                        }
+                    }
+                }
+                return Ok(self.stabilize_library(items));
+            }
+        }
+
+        let (t_res, u_res, w_res) = tokio::join!(
+            self.torbox_json(Method::GET, "/v1/api/torrents/mylist", &q, None, true, None),
+            self.torbox_json(Method::GET, "/v1/api/usenet/mylist", &q, None, true, None),
+            self.torbox_json(Method::GET, "/v1/api/webdl/mylist", &q, None, true, None),
+        );
+        let mut items = Vec::new();
+        for (res, kind) in [
+            (t_res, ItemKind::Torrent),
+            (u_res, ItemKind::Usenet),
+            (w_res, ItemKind::Webdl),
+        ] {
+            if let Ok(val) = res
+                && let Some(arr) = val.get("data").and_then(|v| v.as_array())
+            {
+                for raw in arr {
+                    items.push(parse_library_item(raw, kind));
+                }
+            }
+        }
+        Ok(self.stabilize_library(items))
+    }
+
+    /// TorBox v9.4 server-side dashboard search across torrents, usenet, and web downloads.
+    pub async fn search_downloads(
+        &self,
+        query: &str,
+        kind_filter: Option<ItemKind>,
+    ) -> Result<Vec<LibraryItem>, BoxviError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut q = vec![
+            ("query", trimmed.to_string()),
+            ("files", "true".to_string()),
+            ("limit", "100".to_string()),
+        ];
+        if let Some(k) = kind_filter {
+            q.push(("type", k.unified_type().to_string()));
+        }
+        let val = self
+            .torbox_json(
+                Method::GET,
+                "/v1/api/downloads/search",
+                &q,
+                None,
+                true,
+                None,
+            )
+            .await?;
+        let mut items = Vec::new();
+        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+            for raw in arr {
+                let k = kind_filter
+                    .unwrap_or_else(|| ItemKind::from_str_loose(&s_str(raw, "download_type")));
+                items.push(parse_library_item(raw, k));
+            }
+        }
+        Ok(self.stabilize_library(items))
+    }
+
     pub async fn get_item_detail(
         &self,
         kind: ItemKind,
@@ -960,25 +1104,43 @@ impl ApiClients {
                 None,
             )
             .await?;
-        let mut cached = Vec::new();
+        let mut cached = HashSet::new();
         match val.get("data") {
             Some(Value::Array(arr)) => {
                 for entry in arr {
-                    if let Some(h) = entry.get("hash").and_then(|v| v.as_str()) {
-                        cached.push(h.to_lowercase());
+                    for key in ["hash", "requested_hash"] {
+                        if let Some(h) = entry.get(key).and_then(|v| v.as_str())
+                            && !h.trim().is_empty()
+                        {
+                            cached.insert(h.trim().to_ascii_lowercase());
+                        }
+                    }
+                    if let Some(alts) = entry.get("alternative_hashes").and_then(|v| v.as_array()) {
+                        for alt in alts {
+                            if let Some(h) = alt.as_str()
+                                && !h.trim().is_empty()
+                            {
+                                cached.insert(h.trim().to_ascii_lowercase());
+                            }
+                        }
                     }
                 }
             }
             Some(Value::Object(map)) => {
                 for (k, v) in map {
                     if !v.is_null() && v.as_bool() != Some(false) {
-                        cached.push(k.to_lowercase());
+                        cached.insert(k.trim().to_ascii_lowercase());
+                        if let Some(h) = v.get("hash").and_then(|x| x.as_str())
+                            && !h.trim().is_empty()
+                        {
+                            cached.insert(h.trim().to_ascii_lowercase());
+                        }
                     }
                 }
             }
             _ => {}
         }
-        Ok(cached)
+        Ok(cached.into_iter().collect())
     }
 
     pub async fn create_torrent_magnet(
@@ -1292,6 +1454,107 @@ impl ApiClients {
             })
     }
 
+    /// Previews file tree and size for a torrent hash or magnet link before adding it to TorBox.
+    pub async fn get_torrent_info(
+        &self,
+        hash_or_magnet: &str,
+    ) -> Result<TorrentPreviewInfo, BoxviError> {
+        let raw = hash_or_magnet.trim();
+        let extracted = extract_btih_from_magnet(raw).unwrap_or_else(|| raw.to_ascii_lowercase());
+        if extracted.len() != 40 && extracted.len() != 32 {
+            return Err(BoxviError::Validation {
+                message: "Provide a valid magnet link or 40-character info-hash.".into(),
+            });
+        }
+        let val = self
+            .torbox_json(
+                Method::GET,
+                "/v1/api/torrents/torrentinfo",
+                &[
+                    ("hash", extracted.clone()),
+                    ("timeout", "15".into()),
+                    ("use_cache_lookup", "true".into()),
+                ],
+                None,
+                false,
+                None,
+            )
+            .await?;
+        let d = val.get("data").unwrap_or(&Value::Null);
+        let files: Vec<TorrentPreviewFile> = d
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|f| TorrentPreviewFile {
+                        name: s_opt_str(f, "name").unwrap_or_else(|| "file".into()),
+                        size_bytes: s_i64(f, "size").max(0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let total_bytes = s_i64(d, "size")
+            .max(files.iter().map(|f| f.size_bytes).sum::<i64>())
+            .max(0);
+        let trackers_count = d
+            .get("trackers")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len() as i32)
+            .unwrap_or(0);
+        Ok(TorrentPreviewInfo {
+            name: s_opt_str(d, "name").unwrap_or_else(|| format!("Torrent {}", &extracted[..8])),
+            hash: s_opt_str(d, "hash").unwrap_or(extracted),
+            total_bytes,
+            file_count: files.len() as i32,
+            trackers_count,
+            files,
+        })
+    }
+
+    /// Converts any magnet link into raw `.torrent` file bytes via TorBox `/v1/api/torrents/magnettofile`.
+    pub async fn magnet_to_torrent_file(&self, magnet: &str) -> Result<Vec<u8>, BoxviError> {
+        let trimmed = magnet.trim();
+        if !trimmed.to_ascii_lowercase().starts_with("magnet:?") {
+            return Err(BoxviError::Validation {
+                message: "Valid magnet link required to export .torrent file.".into(),
+            });
+        }
+        let url = self.build_torbox_url("/v1/api/torrents/magnettofile")?;
+        let resp = self
+            .torbox
+            .post(url)
+            .header(USER_AGENT, BOXVI_UA)
+            .json(&json!({ "magnet": trimmed }))
+            .send()
+            .await
+            .map_err(|e| BoxviError::Network {
+                message: format!("Connection error: {e}"),
+            })?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| BoxviError::Network {
+            message: e.to_string(),
+        })?;
+        if status >= 400 {
+            let msg = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| s_opt_str(&v, "detail"))
+                .unwrap_or_else(|| format!("Could not generate .torrent file (HTTP {status})"));
+            return Err(BoxviError::Api {
+                message: msg,
+                code: None,
+                status,
+            });
+        }
+        if bytes.is_empty() {
+            return Err(BoxviError::Api {
+                message: "TorBox returned an empty .torrent file.".into(),
+                code: None,
+                status: 500,
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
     pub async fn request_download_link(
         &self,
         kind: ItemKind,
@@ -1336,19 +1599,65 @@ impl ApiClients {
             })
     }
 
+    /// TorBox v9.3 single-request batch download link generation with automatic per-file fallback.
     pub async fn request_batch_download_links(
         &self,
         kind: ItemKind,
         item_id: i64,
         file_ids: Vec<i64>,
-    ) -> Result<Vec<String>, BoxviError> {
-        let mut out = Vec::new();
+    ) -> Result<Vec<BatchDownloadLink>, BoxviError> {
+        if file_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = self.require_key()?;
+        let path = format!("/v1/api/{}/requestdl/batch", kind.api_segment());
+        let q = [
+            ("token", key),
+            (kind.id_param(), item_id.to_string()),
+            ("append_name", "true".to_string()),
+        ];
+        if let Ok(val) = self
+            .torbox_json(
+                Method::POST,
+                &path,
+                &q,
+                Some(json!({ "file_ids": &file_ids })),
+                false,
+                None,
+            )
+            .await
+            && let Some(arr) = val.get("data").and_then(|v| v.as_array())
+        {
+            let batch: Vec<BatchDownloadLink> = arr
+                .iter()
+                .filter_map(|entry| {
+                    let ok = entry
+                        .get("success")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let url = s_opt_str(entry, "url")?;
+                    if !ok {
+                        return None;
+                    }
+                    Some(BatchDownloadLink {
+                        file_id: s_i64(entry, "file_id"),
+                        url,
+                    })
+                })
+                .collect();
+            if !batch.is_empty() {
+                return Ok(batch);
+            }
+        }
+
+        // Fallback if batch endpoint is temporarily unavailable
+        let mut out = Vec::with_capacity(file_ids.len());
         for fid in file_ids {
-            if let Ok(link) = self
+            if let Ok(url) = self
                 .request_download_link(kind, item_id, Some(fid), false, false, true)
                 .await
             {
-                out.push(link);
+                out.push(BatchDownloadLink { file_id: fid, url });
             }
         }
         Ok(out)
@@ -1637,9 +1946,56 @@ impl ApiClients {
         Ok(s_opt_str(&val, "detail").unwrap_or_else(|| "RSS feed updated".into()))
     }
 
-    pub async fn get_tags(&self) -> Result<Vec<TagRecord>, BoxviError> {
+    pub async fn modify_rss_feed(
+        &self,
+        rss_feed_id: i64,
+        name: Option<String>,
+        do_regex: Option<String>,
+        dont_regex: Option<String>,
+        scan_interval: Option<i32>,
+        kind: ItemKind,
+    ) -> Result<String, BoxviError> {
+        let mut body = serde_json::Map::new();
+        body.insert("rss_feed_id".into(), json!(rss_feed_id));
+        body.insert("rss_type".into(), json!(kind.unified_type()));
+        if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+            body.insert("name".into(), json!(n.trim()));
+        }
+        if let Some(r) = do_regex {
+            body.insert("do_regex".into(), json!(r.trim()));
+        }
+        if let Some(r) = dont_regex {
+            body.insert("dont_regex".into(), json!(r.trim()));
+        }
+        if let Some(interval) = scan_interval {
+            body.insert("scan_interval".into(), json!(interval.max(10)));
+        }
         let val = self
-            .torbox_json(Method::GET, "/v1/api/tags/mytags", &[], None, true, None)
+            .torbox_json(
+                Method::POST,
+                "/v1/api/rss/modifyrss",
+                &[],
+                Some(Value::Object(body)),
+                true,
+                None,
+            )
+            .await?;
+        Ok(s_opt_str(&val, "detail").unwrap_or_else(|| "RSS feed saved".into()))
+    }
+
+    pub async fn get_rss_feed_items(
+        &self,
+        rss_feed_id: i64,
+    ) -> Result<Vec<RssEntryItem>, BoxviError> {
+        let val = self
+            .torbox_json(
+                Method::GET,
+                "/v1/api/rss/getfeeditems",
+                &[("rss_feed_id", rss_feed_id.to_string())],
+                None,
+                true,
+                None,
+            )
             .await?;
         let arr = val
             .get("data")
@@ -1648,41 +2004,122 @@ impl ApiClients {
             .unwrap_or_default();
         Ok(arr
             .into_iter()
-            .map(|t| {
-                let tc = t
-                    .get("torrent_ids")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                let uc = t
-                    .get("usenet_ids")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                let wc = t
-                    .get("web_ids")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                TagRecord {
-                    name: s_opt_str(&t, "tag")
-                        .or_else(|| s_opt_str(&t, "name"))
-                        .unwrap_or_default(),
-                    count: s_i64(&t, "count").max((tc + uc + wc) as i64) as i32,
-                    total_bytes: s_i64(&t, "total_size"),
+            .take(150)
+            .map(|it| {
+                let status = s_opt_str(&it, "status").unwrap_or_else(|| {
+                    if s_bool(&it, "downloaded") {
+                        "downloaded".into()
+                    } else if s_bool(&it, "ignored") {
+                        "ignored".into()
+                    } else {
+                        "new".into()
+                    }
+                });
+                RssEntryItem {
+                    id: s_i64(&it, "id"),
+                    title: s_opt_str(&it, "name")
+                        .or_else(|| s_opt_str(&it, "title"))
+                        .unwrap_or_else(|| "Feed Item".into()),
+                    link: s_str(&it, "link"),
+                    status,
+                    created_at: s_str(&it, "created_at"),
                 }
             })
-            .filter(|t| !t.name.is_empty())
             .collect())
     }
 
-    pub async fn delete_tag(&self, tag: &str) -> Result<String, BoxviError> {
+    pub async fn get_tags(&self) -> Result<Vec<TagRecord>, BoxviError> {
+        let val = self
+            .torbox_json(Method::GET, "/v1/api/tags/mytags", &[], None, true, None)
+            .await?;
+        let parse_entry = |fallback_name: Option<&str>, t: &Value| -> Option<TagRecord> {
+            let tc = t
+                .get("torrent_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let uc = t
+                .get("usenet_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let wc = t
+                .get("web_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let name = s_opt_str(t, "display_name")
+                .or_else(|| s_opt_str(t, "tag"))
+                .or_else(|| s_opt_str(t, "name"))
+                .or_else(|| fallback_name.map(|s| s.to_string()))
+                .unwrap_or_default();
+            if name.trim().is_empty() {
+                return None;
+            }
+            let count = s_i64(t, "num_downloads")
+                .max(s_i64(t, "count"))
+                .max((tc + uc + wc) as i64) as i32;
+            Some(TagRecord {
+                id: s_i64(t, "id"),
+                name,
+                count,
+                total_bytes: s_i64(t, "total_size"),
+            })
+        };
+
+        let mut out = Vec::new();
+        match val.get("data") {
+            Some(Value::Array(arr)) => {
+                for t in arr {
+                    if let Some(rec) = parse_entry(None, t) {
+                        out.push(rec);
+                    }
+                }
+            }
+            Some(Value::Object(map)) => {
+                for (k, t) in map {
+                    if let Some(rec) = parse_entry(Some(k), t) {
+                        out.push(rec);
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        });
+        Ok(out)
+    }
+
+    pub async fn edit_tag(&self, tag_id: i64, new_name: &str) -> Result<String, BoxviError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(BoxviError::Validation {
+                message: "Tag name cannot be empty.".into(),
+            });
+        }
+        let val = self
+            .torbox_json(
+                Method::PUT,
+                "/v1/api/tags/edittag",
+                &[],
+                Some(json!({ "id": tag_id, "new_name": trimmed })),
+                true,
+                None,
+            )
+            .await?;
+        Ok(s_opt_str(&val, "detail").unwrap_or_else(|| "Tag renamed".into()))
+    }
+
+    pub async fn delete_tag(&self, tag_id: i64) -> Result<String, BoxviError> {
         let val = self
             .torbox_json(
                 Method::POST,
                 "/v1/api/tags/controltag",
                 &[],
-                Some(json!({ "tag": tag, "operation": "delete" })),
+                Some(json!({ "id": tag_id, "operation": "delete" })),
                 true,
                 None,
             )
@@ -2250,8 +2687,9 @@ impl ApiClients {
                 out.push(SpeedtestServer {
                     id: "auto".into(),
                     name: "Nearest TorBox Edge".into(),
-                    region: "Auto".into(),
+                    region: "auto".into(),
                     test_url: u.clone(),
+                    closest: true,
                 });
             }
             Some(Value::Array(arr)) => {
@@ -2260,11 +2698,18 @@ impl ApiClients {
                         .or_else(|| s_opt_str(s, "test_url"))
                         .unwrap_or_default();
                     if !u.is_empty() {
+                        let region = s_opt_str(s, "region").unwrap_or_else(|| "Global".into());
+                        let id = s_opt_str(s, "id").unwrap_or_else(|| region.to_ascii_lowercase());
                         out.push(SpeedtestServer {
-                            id: s_opt_str(s, "id").unwrap_or_else(|| format!("srv-{i}")),
+                            id: if id.is_empty() {
+                                format!("srv-{i}")
+                            } else {
+                                id
+                            },
                             name: s_opt_str(s, "name").unwrap_or_else(|| format!("Edge {}", i + 1)),
-                            region: s_opt_str(s, "region").unwrap_or_else(|| "Global".into()),
+                            region,
                             test_url: u,
+                            closest: s_bool(s, "closest"),
                         });
                     }
                 }
@@ -2277,6 +2722,7 @@ impl ApiClients {
                             name: k.clone(),
                             region: k.clone(),
                             test_url: u.to_string(),
+                            closest: false,
                         });
                     }
                 }
@@ -2286,28 +2732,90 @@ impl ApiClients {
         Ok(out)
     }
 
+    pub async fn resolve_region_speedtest_url(&self, region_code: &str) -> Option<String> {
+        let mut q = vec![("test_length", "short".to_string())];
+        let norm = normalize_cdn_code(region_code);
+        if norm != "auto" {
+            q.push(("region", norm));
+        }
+        let val = self
+            .torbox_json(Method::GET, "/v1/api/speedtest", &q, None, false, None)
+            .await
+            .ok()?;
+        match val.get("data") {
+            Some(Value::String(u)) if !u.trim().is_empty() => Some(u.clone()),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .find(|s| s_bool(s, "closest"))
+                .or_else(|| arr.first())
+                .and_then(|s| s_opt_str(s, "url").or_else(|| s_opt_str(s, "test_url"))),
+            _ => None,
+        }
+    }
+
     pub async fn run_cdn_speedtest(&self, test_url: &str) -> Result<f64, BoxviError> {
         let start = Instant::now();
         let mut resp = self
             .public
             .get(test_url)
+            .timeout(Duration::from_secs(12))
             .send()
             .await
             .map_err(|e| BoxviError::Network {
                 message: e.to_string(),
             })?;
         let mut total_bytes: u64 = 0;
-        let max_bytes: u64 = 16 * 1024 * 1024; // cap at 16 MB for fast mobile test
+        let max_bytes: u64 = 12 * 1024 * 1024; // cap at 12 MB for snappy mobile benchmark
         while let Some(chunk) = resp.chunk().await.map_err(|e| BoxviError::Network {
             message: e.to_string(),
         })? {
             total_bytes += chunk.len() as u64;
-            if total_bytes >= max_bytes || start.elapsed() > Duration::from_secs(6) {
+            if total_bytes >= max_bytes || start.elapsed() > Duration::from_secs(4) {
                 break;
             }
         }
         let secs = start.elapsed().as_secs_f64().max(0.05);
         Ok((total_bytes as f64) / (1_000_000.0 * secs)) // MB/s
+    }
+
+    /// Measures warm RTT latency (ms) and download throughput (MB/s) for a specific TorBox CDN node.
+    pub async fn benchmark_cdn_node(
+        &self,
+        code: &str,
+        name: &str,
+        test_url: &str,
+    ) -> Result<CdnBenchmarkResult, BoxviError> {
+        // Warm up TCP/TLS once, then time the second HEAD/Range request for true RTT.
+        let t_cold = Instant::now();
+        let _ = self
+            .public
+            .head(test_url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await;
+        let cold_ms = t_cold.elapsed().as_millis() as i64;
+
+        let t_warm = Instant::now();
+        let warm_ok = self
+            .public
+            .head(test_url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .is_ok();
+        let ping_ms = if warm_ok {
+            (t_warm.elapsed().as_millis() as i64).max(1)
+        } else {
+            cold_ms.max(1)
+        };
+
+        let speed_mbps = self.run_cdn_speedtest(test_url).await?;
+        Ok(CdnBenchmarkResult {
+            code: normalize_cdn_code(code),
+            name: name.to_string(),
+            ping_ms,
+            speed_mbps,
+        })
     }
 
     pub async fn get_service_status(&self) -> Result<ServiceStatus, BoxviError> {

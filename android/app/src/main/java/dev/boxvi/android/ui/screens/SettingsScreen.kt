@@ -1,11 +1,17 @@
 package dev.boxvi.android.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -22,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -34,8 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.boxvi.android.BuildConfig
-import dev.boxvi.android.core.ItemKind
-import dev.boxvi.android.core.parseLinksInput
+import dev.boxvi.android.core.*
+import dev.boxvi.android.service.BoxviNotifications
 import dev.boxvi.android.ui.components.*
 import dev.boxvi.android.ui.theme.BOXVI_PALETTES
 import dev.boxvi.android.ui.theme.LocalBoxviColors
@@ -48,7 +55,8 @@ import dev.boxvi.android.viewmodel.SubRoute
 @Composable
 fun SettingsMainScreen(
     ui: BoxviUiState,
-    vm: BoxviViewModel
+    vm: BoxviViewModel,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val c = LocalBoxviColors.current
     val isMono = c.id == "mono-dark" || c.id == "mono-light"
@@ -58,6 +66,8 @@ fun SettingsMainScreen(
     var showUpdateSheet by remember { mutableStateOf(false) }
     val installedVer = BuildConfig.VERSION_NAME.removeSuffix("-debug")
 
+    val settingsJson = ui.profile?.settingsJson ?: "{}"
+    val tb = ui.torboxSettings
     val activeSlots = remember(ui.library) { ui.library.count { it.isActive } }
     val slotLimit = ui.profile?.activeSlotsLimit ?: 10
     val planName = ui.profile?.planName?.ifBlank { "Account" } ?: "Account"
@@ -67,32 +77,24 @@ fun SettingsMainScreen(
     val renewDate = ui.profile?.premiumExpiresAt?.take(10)
     val statusText = ui.serviceStatus?.overallLabel ?: "All Online"
     val apiOk = ui.serviceStatus?.apiOnline != false && statusText.equals("All Online", ignoreCase = true)
-    val rttText = ui.serviceStatus?.let { "${it.apiRttMs} ms" } ?: "Live"
     val totalDownloaded = maxOf(
         ui.profile?.totalBytesDownloaded ?: 0L,
         ui.userStats?.totalDownloadedBytes ?: 0L,
         ui.userStats?.monthDownloadedBytes ?: 0L
     )
 
-    val activeNotifs = remember(ui.profile?.settingsJson) {
-        listOf(
-            true, // Phone alerts
-            vm.getTorBoxSettingBool("email_notifications", false),
-            vm.getTorBoxSettingBool("rss_notifications", false),
-            vm.getTorBoxSettingString("telegram_id").isNotBlank(),
-            vm.getTorBoxSettingString("discord_id").isNotBlank(),
-            vm.getTorBoxSettingString("webhook_url").isNotBlank()
-        ).count { it }
+    val activeNotifs = remember(settingsJson, ui.prefs.phoneCloudAlerts, ui.prefs.phoneDeviceAlerts) {
+        countActiveNotificationChannels(settingsJson, ui.prefs.phoneCloudAlerts, ui.prefs.phoneDeviceAlerts)
     }
-    val linkedCloud = remember(ui.prefs.gofileToken, ui.prefs.pixeldrainToken, ui.prefs.oneFichierToken) {
-        listOf(ui.prefs.gofileToken, ui.prefs.pixeldrainToken, ui.prefs.oneFichierToken).count { it.isNotBlank() }
-    }
+    val linkedCloud = remember(settingsJson) { countLinkedCloudProviders(settingsJson) }
     val linkedTrackers = remember(ui.oauthTrackers) { ui.oauthTrackers.count { it.connected } }
-    val seedPref = vm.getTorBoxSettingInt("seed_torrents", 1)
-    val seedLabel = when (seedPref) {
-        2 -> "Always"
-        3 -> "Never"
-        else -> "Auto"
+    val seedLabel = remember(tb.seedTorrents) { seedModeLabel(tb.seedTorrents) }
+    val cdnLabel = remember(tb.cdnSelection) { cdnDisplayLabel(tb.cdnSelection) }
+    val cdnShort = remember(tb.cdnSelection) { cdnShortLabel(tb.cdnSelection) }
+    val cdnSub = remember(cdnLabel, ui.lastCdnBenchmark) {
+        val bench = ui.lastCdnBenchmark
+        if (bench != null) "$cdnLabel · ${bench.pingMs} ms · ${formatDecimal(bench.speedMbps, 1)} MB/s"
+        else cdnLabel
     }
 
     Column(modifier = Modifier.fillMaxSize().background(c.bg)) {
@@ -117,50 +119,31 @@ fun SettingsMainScreen(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp, start = 16.dp, end = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-
-        // Exact Informative Plan & Usage Hero (NO email here! Taps ONLY -> Subscription & Usage!)
-        item(key = "set-hero") {
-            RadialHeroCard(borderColor = c.accentCyan.copy(alpha = 0.36f)) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .boxviPressClickable(pressedScale = 0.985f) { vm.openSubRoute(SubRoute.SettingsPage("subscription")) },
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                // Clean Plan & Usage Hero (No medal icon, no Auto/All Online button bar)
+                item(key = "set-hero") {
+                    RadialHeroCard(borderColor = c.accentCyan.copy(alpha = 0.36f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .boxviPressClickable(pressedScale = 0.985f) { vm.openSubRoute(SubRoute.SettingsPage("subscription")) }
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(c.primaryContainer)
-                                        .border(0.9.dp, c.primary.copy(alpha = 0.36f), RoundedCornerShape(15.dp)),
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.WorkspacePremium,
-                                        contentDescription = null,
-                                        tint = c.onPrimaryContainer,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -168,7 +151,7 @@ fun SettingsMainScreen(
                                         Text(
                                             text = "TorBox $planName",
                                             color = c.text,
-                                            fontSize = 15.sp,
+                                            fontSize = 16.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             maxLines = 1
                                         )
@@ -190,290 +173,251 @@ fun SettingsMainScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(c.surfaceHigh),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "Subscription & Usage",
+                                        tint = c.text,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(c.surfaceHigh),
-                                contentAlignment = Alignment.Center
+
+                            val glassBg = if (c.isLight) Color(0x0D0F172A) else Color(0x3D000000)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = "Subscription & Usage",
-                                    tint = c.text,
-                                    modifier = Modifier.size(18.dp)
+                                HeroMiniKpi("Slots", "$activeSlots / $slotLimit", glassBg, Modifier.weight(0.9f))
+                                HeroMiniKpi("Downloaded", formatBytes(totalDownloaded), glassBg, Modifier.weight(1.15f))
+                                HeroMiniKpi("Library", "${ui.library.size} items", glassBg, Modifier.weight(0.95f))
+                            }
+                        }
+                    }
+                }
+
+                // GROUP 1: TORBOX
+                item(key = "grp-torbox") {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SectionLabel("TorBox", accentColor = c.primary)
+                        BoxviCard(radius = 22.dp) {
+                            Column {
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Person,
+                                    iconTint = Color(0xFF60A5FA),
+                                    title = "Account",
+                                    subtitle = "Email, API key, referrals & invoices",
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("account")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Public,
+                                    iconTint = c.accentCyan,
+                                    title = "Download Server (CDN)",
+                                    subtitle = cdnSub,
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            TrailingPill(cdnShort, positive = !tb.cdnSelection.equals("auto", true))
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                        }
+                                    },
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("cdn")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.CloudSync,
+                                    iconTint = c.accentGreen,
+                                    title = "Cloud & Storage",
+                                    subtitle = "Seeding: $seedLabel · ZIP · AI · Integrations",
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (linkedCloud > 0) TrailingPill("$linkedCloud linked", positive = true)
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                        }
+                                    },
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("cloudHub")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.RssFeed,
+                                    iconTint = c.accentAmber,
+                                    title = "RSS, Tags & Tools",
+                                    subtitle = "${ui.rssFeeds.size} feeds · ${ui.tags.size} tags · WebDAV & NNTP",
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("rssTools")) }
                                 )
                             }
                         }
-
-                        // 3 Dark-Glass Mini KPI Cards (exact demo lines 2996-3000!)
-                        val glassBg = if (c.isLight) Color(0x0D0F172A) else Color(0x3D000000)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            HeroMiniKpi("Slots", "$activeSlots / $slotLimit", glassBg, Modifier.weight(0.9f))
-                            HeroMiniKpi("Downloaded", formatBytes(totalDownloaded), glassBg, Modifier.weight(1.15f))
-                            HeroMiniKpi("Library", "${ui.library.size} items", glassBg, Modifier.weight(0.95f))
-                        }
-                    }
-
-                    // 2-Segment M3E Connected Button Group (exact demo lines 3002-3005!)
-                    ConnectedButtonBar(
-                        items = listOf(
-                            ConnectedActionItem(
-                                label = "${ui.prefs.preferredCdn} · $rttText",
-                                icon = Icons.Rounded.Dns,
-                                iconTint = if (isMono) c.text else c.accentCyan,
-                                onClick = { vm.runSpeedTest() }
-                            ),
-                            ConnectedActionItem(
-                                label = statusText,
-                                dotColor = if (apiOk) c.accentGreen else c.accentAmber,
-                                onClick = { vm.openSubRoute(SubRoute.SettingsPage("status")) }
-                            )
-                        )
-                    )
-                }
-            }
-        }
-
-        // GROUP 1: GENERAL
-        item(key = "grp-general") {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                SectionLabel("General", accentColor = c.primary)
-                BoxviCard(radius = 22.dp) {
-                    Column {
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Person,
-                            iconTint = Color(0xFF60A5FA),
-                            title = "Account",
-                            subtitle = "Email, API key, referral & invoices",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("account")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Palette,
-                            iconTint = Color(0xFF60A5FA),
-                            title = "Appearance",
-                            subtitle = "${curPal.name} · ${if (ui.prefs.cleanTitles) "Clean titles" else "Original names"}",
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(c.surfaceHigh)
-                                            .border(1.5.dp, c.borderStrong, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(curPal.swatch)
-                                        )
-                                    }
-                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
-                                }
-                            },
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("appearance")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Notifications,
-                            iconTint = c.accentCyan,
-                            title = "Notifications",
-                            subtitle = "Phone, Email, Telegram, Discord & Webhook",
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    TrailingPill("$activeNotifs on")
-                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
-                                }
-                            },
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("notifications")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.VerifiedUser,
-                            iconTint = c.accentGreen,
-                            title = "Security & Privacy",
-                            subtitle = if (ui.prefs.biometricLock) "Biometric lock on" else "App lock, screen privacy & cache",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("security")) }
-                        )
                     }
                 }
-            }
-        }
 
-        // GROUP 2: DOWNLOADS & CLOUD
-        item(key = "grp-dl-cloud") {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                SectionLabel("Downloads & Cloud", accentColor = c.primary)
-                BoxviCard(radius = 22.dp) {
-                    Column {
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Download,
-                            iconTint = Color(0xFF60A5FA),
-                            title = "Device Downloads",
-                            subtitle = "Downloads/Boxvi · Max ${ui.prefs.maxConcurrent}",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("downloads")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.CloudUpload,
-                            iconTint = c.accentCyan,
-                            title = "Cloud Storage",
-                            subtitle = "Google Drive, OneDrive, Gofile, Pixeldrain…",
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    TrailingPill(
-                                        text = if (linkedCloud > 0) "$linkedCloud linked" else "Optional",
-                                        positive = linkedCloud > 0
-                                    )
-                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
-                                }
-                            },
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("cloudStorage")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Tune,
-                            iconTint = c.accentGreen,
-                            title = "TorBox Cloud Rules",
-                            subtitle = "Seeding: $seedLabel · ZIP links · AI",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("cloudRules")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.RssFeed,
-                            iconTint = c.accentAmber,
-                            title = "RSS & Tags",
-                            subtitle = "${ui.rssFeeds.size} feeds · ${ui.tags.size} tags",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("rssTags")) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // GROUP 3: WATCH
-        item(key = "grp-watch") {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                SectionLabel("Watch", accentColor = c.primary)
-                BoxviCard(radius = 22.dp) {
-                    Column {
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.PlayArrow,
-                            iconTint = Color(0xFF60A5FA),
-                            title = "Show Watch Tab",
-                            subtitle = if (ui.prefs.watchEnabled) "Visible in bottom bar" else "Hidden from navigation",
-                            trailing = {
-                                Switch(checked = ui.prefs.watchEnabled, onCheckedChange = { vm.setWatchEnabled(it) })
+                // GROUP 2: APP
+                item(key = "grp-app") {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SectionLabel("App", accentColor = c.primary)
+                        BoxviCard(radius = 22.dp) {
+                            Column {
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Palette,
+                                    iconTint = Color(0xFF60A5FA),
+                                    title = "Appearance",
+                                    subtitle = "${curPal.name} · ${if (ui.prefs.cleanTitles) "Clean titles" else "Original names"}",
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.surfaceHigh)
+                                                    .border(1.5.dp, c.borderStrong, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(12.dp)
+                                                        .clip(CircleShape)
+                                                        .background(curPal.swatch)
+                                                )
+                                            }
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                        }
+                                    },
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("appearance")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Notifications,
+                                    iconTint = c.accentCyan,
+                                    title = "Notifications",
+                                    subtitle = "Phone alerts, Email, Telegram, Discord & Webhook",
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            TrailingPill("$activeNotifs on", positive = activeNotifs > 0)
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                        }
+                                    },
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("notifications")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Download,
+                                    iconTint = Color(0xFF60A5FA),
+                                    title = "Device Downloads",
+                                    subtitle = "Downloads/Boxvi · Max ${ui.prefs.maxConcurrent}",
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("downloads")) }
+                                )
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.VerifiedUser,
+                                    iconTint = c.accentGreen,
+                                    title = "Security & Privacy",
+                                    subtitle = if (ui.prefs.biometricLock) "Biometric lock on" else "App lock, screen privacy & cache",
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("security")) }
+                                )
                             }
-                        )
-                        if (ui.prefs.watchEnabled) {
-                            BoxviHairline()
-                            BoxviSettingsRow(
-                                icon = Icons.Rounded.Extension,
-                                iconTint = c.accentGreen,
-                                title = "Watch Addons & Sources",
-                                subtitle = if (ui.prefs.userWatchAddons.isNotEmpty()) "${ui.prefs.userWatchAddons.size} added by you" else "No 3rd-party addons installed",
-                                onClick = { vm.openSubRoute(SubRoute.SettingsPage("watchSources")) }
-                            )
-                            BoxviHairline()
-                            BoxviSettingsRow(
-                                icon = Icons.Rounded.BookmarkAdded,
-                                iconTint = c.accentAmber,
-                                title = "Watch Tracking",
-                                subtitle = "Trakt, AniList, MyAnimeList & Simkl",
-                                trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (linkedTrackers > 0) TrailingPill("$linkedTrackers linked", positive = true)
-                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+
+                // GROUP 3: WATCH
+                item(key = "grp-watch") {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SectionLabel("Watch", accentColor = c.primary)
+                        BoxviCard(radius = 22.dp) {
+                            Column {
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.PlayArrow,
+                                    iconTint = Color(0xFF60A5FA),
+                                    title = "Show Watch Tab",
+                                    subtitle = if (ui.prefs.watchEnabled) "Visible in bottom bar" else "Hidden from navigation",
+                                    trailing = {
+                                        Switch(checked = ui.prefs.watchEnabled, onCheckedChange = { vm.setWatchEnabled(it) })
                                     }
-                                },
-                                onClick = { vm.openSubRoute(SubRoute.SettingsPage("watchTracking")) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // GROUP 4: ADVANCED & APP
-        item(key = "grp-adv") {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                SectionLabel("Advanced & App", accentColor = c.primary)
-                BoxviCard(radius = 22.dp) {
-                    Column {
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.Build,
-                            iconTint = c.accentCyan,
-                            title = "Advanced TorBox Tools",
-                            subtitle = "Supported sites, Usenet Pro, WebDAV & tools",
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("advanced")) }
-                        )
-                        BoxviHairline()
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.MonitorHeart,
-                            iconTint = c.accentAmber,
-                            title = "TorBox Service Status",
-                            subtitle = if (apiOk) "All servers operational" else statusText,
-                            onClick = { vm.openSubRoute(SubRoute.SettingsPage("status")) }
-                        )
-                        if (BuildConfig.UPDATE_CHECK_ENABLED) {
-                            BoxviHairline()
-                            BoxviSettingsRow(
-                                icon = Icons.Rounded.SystemUpdate,
-                                iconTint = if (isMono) c.text else c.accentCyan,
-                                title = "Check for Updates",
-                                subtitle = "Installed v$installedVer",
-                                onClick = {
-                                    showUpdateSheet = true
-                                    vm.checkForUpdates()
+                                )
+                                if (ui.prefs.watchEnabled) {
+                                    BoxviHairline()
+                                    BoxviSettingsRow(
+                                        icon = Icons.Rounded.Extension,
+                                        iconTint = c.accentGreen,
+                                        title = "Addons & Tracking",
+                                        subtitle = "${ui.prefs.userWatchAddons.size} addons · Trakt, AniList, MAL & Simkl",
+                                        trailing = {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (linkedTrackers > 0) TrailingPill("$linkedTrackers linked", positive = true)
+                                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                            }
+                                        },
+                                        onClick = { vm.openSubRoute(SubRoute.SettingsPage("watchHub")) }
+                                    )
                                 }
-                            )
+                            }
                         }
-                        BoxviHairline()
+                    }
+                }
+
+                // GROUP 4: SYSTEM
+                item(key = "grp-system") {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SectionLabel("System", accentColor = c.primary)
+                        BoxviCard(radius = 22.dp) {
+                            Column {
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.MonitorHeart,
+                                    iconTint = if (apiOk) c.accentGreen else c.accentAmber,
+                                    title = "TorBox Service Status",
+                                    subtitle = if (apiOk) "All servers operational" else statusText,
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            GlowingStatusDot(color = if (apiOk) c.accentGreen else c.accentAmber, size = 8.dp, pulse = false)
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
+                                        }
+                                    },
+                                    onClick = { vm.openSubRoute(SubRoute.SettingsPage("status")) }
+                                )
+                                if (BuildConfig.UPDATE_CHECK_ENABLED) {
+                                    BoxviHairline()
+                                    BoxviSettingsRow(
+                                        icon = Icons.Rounded.SystemUpdate,
+                                        iconTint = if (isMono) c.text else c.accentCyan,
+                                        title = "Check for Updates",
+                                        subtitle = "Installed v$installedVer",
+                                        onClick = {
+                                            showUpdateSheet = true
+                                            vm.checkForUpdates()
+                                        }
+                                    )
+                                }
+                                BoxviHairline()
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Info,
+                                    iconTint = c.textMuted,
+                                    title = "About Boxvi",
+                                    subtitle = "v$installedVer · Open Source (GPLv3)",
+                                    onClick = { showAboutSheet = true }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // SIGN OUT AT VERY BOTTOM
+                item(key = "sign-out") {
+                    BoxviCard(radius = 22.dp, borderColor = c.danger.copy(alpha = 0.36f)) {
                         BoxviSettingsRow(
-                            icon = Icons.Rounded.Info,
-                            iconTint = c.textMuted,
-                            title = "About Boxvi",
-                            subtitle = "v$installedVer · Open Source (GPLv3)",
-                            onClick = { showAboutSheet = true }
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            iconTint = c.danger,
+                            danger = true,
+                            title = "Sign Out",
+                            subtitle = "Disconnect this device from TorBox",
+                            onClick = { showSignOutConfirm = true }
                         )
                     }
                 }
-            }
-        }
-
-        // SIGN OUT AT VERY BOTTOM (with warning dialog)
-        item(key = "sign-out") {
-            BoxviCard(radius = 22.dp, borderColor = c.danger.copy(alpha = 0.36f)) {
-                BoxviSettingsRow(
-                    icon = Icons.AutoMirrored.Rounded.Logout,
-                    iconTint = c.danger,
-                    danger = true,
-                    title = "Sign Out",
-                    subtitle = "Disconnect this device from TorBox",
-                    onClick = { showSignOutConfirm = true }
-                )
-            }
-        }
             }
         }
     }
@@ -557,11 +501,12 @@ private fun SlimInputBox(
     onValueChange: (String) -> Unit,
     placeholder: String,
     password: Boolean = false,
-    mono: Boolean = false
+    mono: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     val c = LocalBoxviColors.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(14.dp))
@@ -597,22 +542,20 @@ fun SettingsSubScreen(
     vm: BoxviViewModel
 ) {
     val c = LocalBoxviColors.current
-    val (title, subtitle) = when (page) {
-        "subscription" -> "Subscription & Usage" to "Plan limits & activity only"
-        "account" -> "Account" to "Email, API key, referrals & invoices"
-        "appearance" -> "Appearance" to "Color theme including Black & White"
-        "notifications" -> "Notifications" to "Guided channel setup"
-        "security" -> "Security & Privacy" to "App lock & screen protection"
-        "downloads" -> "Device Downloads" to "Folder, speed & battery permission"
-        "cloudStorage" -> "Cloud Storage" to "Optional third-party TorBox integrations"
-        "cloudRules" -> "TorBox Cloud Rules" to "Synced with your TorBox account"
-        "rssTags" -> "RSS & Tags" to "Auto-download feeds & library tags"
-        "watchSources" -> "Watch Addons & Sources" to if (ui.prefs.userWatchAddons.isNotEmpty()) "${ui.prefs.userWatchAddons.size} added by you" else "No 3rd-party addons installed"
-        "watchTracking" -> "Watch Tracking" to "Sync watched progress with TorBox"
-        "advanced" -> "Advanced TorBox Tools" to "Sites, Usenet Pro, WebDAV & tools"
-        "status" -> "TorBox Service Status" to "Live health"
-        "about" -> "About Boxvi" to "Open-source Android client"
-        else -> "Settings" to null
+    val title = when (page) {
+        "subscription" -> "Subscription & Usage"
+        "account" -> "Account"
+        "cdn" -> "Download Server (CDN)"
+        "cloudHub", "cloudRules", "cloudStorage" -> "Cloud & Storage"
+        "rssTools", "rssTags", "advanced" -> "RSS, Tags & Tools"
+        "appearance" -> "Appearance"
+        "notifications" -> "Notifications"
+        "downloads" -> "Device Downloads"
+        "security" -> "Security & Privacy"
+        "watchHub", "watchSources", "watchTracking" -> "Addons & Tracking"
+        "status" -> "TorBox Service Status"
+        "about" -> "About Boxvi"
+        else -> "Settings"
     }
 
     Column(
@@ -622,20 +565,24 @@ fun SettingsSubScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        BoxviSubTopBar(title = title, subtitle = subtitle, onBack = { vm.popSubRoute() })
+        // Zero header subtitles on all Settings sub-pages
+        BoxviSubTopBar(title = title, subtitle = null, onBack = { vm.popSubRoute() })
         when (page) {
             "subscription" -> SubscriptionSubPage(ui, vm)
             "account" -> AccountSubPage(ui, vm)
+            "cdn" -> CdnSelectorSubPage(ui, vm)
+            "cloudHub" -> CloudHubSubPage(ui, vm, initialTab = 0)
+            "cloudRules" -> CloudHubSubPage(ui, vm, initialTab = 0)
+            "cloudStorage" -> CloudHubSubPage(ui, vm, initialTab = 1)
+            "rssTools" -> RssToolsSubPage(ui, vm, initialTab = 0)
+            "rssTags" -> RssToolsSubPage(ui, vm, initialTab = 0)
+            "advanced" -> RssToolsSubPage(ui, vm, initialTab = 2)
             "appearance" -> AppearanceSubPage(ui, vm)
             "notifications" -> NotificationsSubPage(ui, vm)
-            "security" -> SecuritySubPage(ui, vm)
             "downloads" -> DeviceDownloadsSubPage(ui, vm)
-            "cloudStorage" -> CloudStorageSubPage(ui, vm)
-            "cloudRules" -> CloudRulesSubPage(ui, vm)
-            "rssTags" -> RssTagsSubPage(ui, vm)
-            "watchSources" -> WatchSourcesSubPage(ui, vm)
-            "watchTracking" -> WatchTrackingSubPage(ui, vm)
-            "advanced" -> AdvancedToolsSubPage(ui, vm)
+            "security" -> SecuritySubPage(ui, vm)
+            "watchHub", "watchSources" -> WatchHubSubPage(ui, vm, initialTab = 0)
+            "watchTracking" -> WatchHubSubPage(ui, vm, initialTab = 1)
             "status" -> ServiceStatusSubPage(ui, vm)
             "about" -> AboutSubPage(vm)
         }
@@ -643,7 +590,7 @@ fun SettingsSubScreen(
 }
 
 // =============================================================================
-// 1. SUBSCRIPTION & USAGE (Strictly subscription & usage ONLY!)
+// 1. SUBSCRIPTION & USAGE
 // =============================================================================
 @Composable
 private fun SubscriptionSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
@@ -727,42 +674,9 @@ private fun SubStatCell(label: String, value: String, modifier: Modifier = Modif
     }
 }
 
-private fun formatInvoiceDate(iso: String): String {
-    val date = iso.take(10)
-    val parts = date.split("-")
-    if (parts.size != 3) return date
-    val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    val mIdx = parts[1].toIntOrNull()?.minus(1) ?: return date
-    val mName = months.getOrNull(mIdx) ?: return date
-    return "$mName ${parts[2]}, ${parts[0]}"
-}
-
-private fun formatInvoiceProvider(raw: String): String {
-    val clean = raw.trim().ifBlank { "TorBox" }
-    return when (clean.lowercase()) {
-        "stripe" -> "TorBox · Stripe"
-        "paddle" -> "TorBox · Paddle"
-        "paypal" -> "TorBox · PayPal"
-        "coinbase", "crypto" -> "TorBox · Crypto"
-        "chargebee" -> "TorBox · Chargebee"
-        "sellix", "sellpass" -> "TorBox · ${clean.replaceFirstChar { it.uppercase() }}"
-        else -> clean.replaceFirstChar { it.uppercase() }
-    }
-}
-
-private fun formatInvoiceStatus(raw: String): Pair<String, Int> {
-    val low = raw.trim().lowercase()
-    return when {
-        low in setOf("paid", "completed", "complete", "succeeded", "success", "active", "confirmed") -> "Paid" to 1
-        low in setOf("pending", "processing", "open") -> "Pending" to 0
-        low.isBlank() -> "Paid" to 1
-        else -> raw.replaceFirstChar { it.uppercase() } to -1
-    }
-}
-
 // =============================================================================
-// 2. ACCOUNT (1:1 Demo Layout — Email ONLY HERE, API Key, Referral Code & Link,
-//    Invoices, Delete TorBox Account)
+// 2. ACCOUNT (Email, API Key with Manage on TorBox ↗, Referrals + Apply Code,
+//    Invoices w/ PDF download, Delete TorBox Account)
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -770,8 +684,8 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
     val c = LocalBoxviColors.current
     val ctx = LocalContext.current
     var showRawKey by remember { mutableStateOf(false) }
-    var showRotateSheet by remember { mutableStateOf(false) }
     var showDeleteSheet by remember { mutableStateOf(false) }
+    var applyRefInput by remember { mutableStateOf("") }
     val rawKey = remember(showRawKey, ui.apiKeyMasked) {
         if (showRawKey) vm.getRawApiKeyForSensitiveView() else ui.apiKeyMasked
     }
@@ -785,11 +699,10 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Card 1: Email + TorBox API Key (1:1 with demo lines 3097-3110)
+        // Card 1: Email + TorBox API Key (Manage on TorBox ↗ instead of Reset Key)
         item(key = "acc-email-key") {
             BoxviCard(radius = 22.dp) {
                 Column {
-                    // Email row (strictly ONLY inside Settings -> Account!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -808,29 +721,16 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.surfaceHigh)
-                                .border(0.75.dp, c.borderStrong, CircleShape)
-                                .boxviPressClickable {
-                                    ui.profile?.email?.takeIf { it.isNotBlank() }?.let {
-                                        copyToClipboard(ctx, "Email", it)
-                                        vm.showCopyToast("Email copied")
-                                    }
-                                }
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, tint = c.text, modifier = Modifier.size(14.dp))
-                            Text("Copy", color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        BoxviCopyPill(label = "Copy") {
+                            ui.profile?.email?.takeIf { it.isNotBlank() }?.let {
+                                copyToClipboard(ctx, "Email", it)
+                                vm.showCopyToast("Email copied")
+                            }
                         }
                     }
 
                     BoxviHairline()
 
-                    // API Key section
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -841,16 +741,19 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("TorBox API Key", color = c.textMuted, fontSize = 12.sp)
-                            Text(
-                                text = "Reset Key",
-                                color = c.accentAmber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                            Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .boxviPressClickable { showRotateSheet = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
+                                    .background(c.surfaceHigh)
+                                    .border(0.75.dp, c.borderStrong, CircleShape)
+                                    .boxviPressClickable { openCustomTab(ctx, "https://torbox.app/settings") }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Manage on TorBox", color = c.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Rounded.NorthEast, null, tint = c.primary, modifier = Modifier.size(13.dp))
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -891,7 +794,7 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
             }
         }
 
-        // Card 2: Referral Code & Referral Link (1:1 with demo lines 3111-3121 — safe for long UUID codes!)
+        // Card 2: Referral Code, Referral Link & Apply Referral Code
         item(key = "acc-referral") {
             BoxviCard(radius = 22.dp) {
                 Column {
@@ -917,23 +820,11 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.primaryContainer)
-                                .border(0.8.dp, c.primary.copy(alpha = 0.30f), CircleShape)
-                                .boxviPressClickable {
-                                    if (refCode != "—") {
-                                        copyToClipboard(ctx, "Referral Code", refCode)
-                                        vm.showCopyToast("Referral code copied")
-                                    }
-                                }
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, tint = c.onPrimaryContainer, modifier = Modifier.size(14.dp))
-                            Text("Copy", color = c.onPrimaryContainer, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        BoxviCopyPill(label = "Copy") {
+                            if (refCode != "—") {
+                                copyToClipboard(ctx, "Referral Code", refCode)
+                                vm.showCopyToast("Referral code copied")
+                            }
                         }
                     }
 
@@ -960,27 +851,55 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(c.surfaceHigh)
-                                .border(0.8.dp, c.borderStrong, CircleShape)
-                                .boxviPressClickable {
-                                    copyToClipboard(ctx, "Referral Link", refLink)
-                                    vm.showCopyToast("Referral link copied")
-                                },
-                            contentAlignment = Alignment.Center
+                        BoxviCopyPill(
+                            label = "Copy Referral Link",
+                            copiedLabel = "Link Copied",
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Copy Referral Link", color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            copyToClipboard(ctx, "Referral Link", refLink)
+                            vm.showCopyToast("Referral link copied")
+                        }
+                    }
+
+                    BoxviHairline()
+
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Text("Apply a Referral Code", color = c.textMuted, fontSize = 11.5.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SlimInputBox(
+                                value = applyRefInput,
+                                onValueChange = { applyRefInput = it },
+                                placeholder = "Enter referral code",
+                                mono = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    vm.applyReferralCode(applyRefInput)
+                                    applyRefInput = ""
+                                },
+                                enabled = applyRefInput.trim().length >= 4,
+                                modifier = Modifier.height(44.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive),
+                                contentPadding = PaddingValues(horizontal = 16.dp)
+                            ) {
+                                Text("Apply", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Section 3: Invoices (1:1 with demo lines 3122-3128)
+        // Section 3: Invoices (Formatted in Rust + tap to download/open official PDF!)
         item(key = "acc-inv-hdr") {
             SectionLabel("Invoices", accentColor = c.primary)
         }
@@ -1001,27 +920,24 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                     Column {
                         ui.transactions.forEachIndexed { idx, tx ->
                             if (idx > 0) BoxviHairline()
-                            val (statusText, statusTone) = formatInvoiceStatus(tx.status)
-                            val statusColor = when (statusTone) {
+                            val formatted = remember(tx) { formatTransaction(tx) }
+                            val statusColor = when (formatted.statusTone) {
                                 1 -> c.accentGreen
                                 0 -> c.accentAmber
                                 else -> c.danger
                             }
-                            val shortId = tx.id.trim().takeIf { it.isNotEmpty() }?.let {
-                                if (it.length > 10) "INV-${it.takeLast(6).uppercase()}" else it.uppercase()
-                            }
-                            val datePretty = formatInvoiceDate(tx.createdAt)
-                            val subLine = listOfNotNull(shortId, datePretty.takeIf { it.isNotBlank() }).joinToString(" · ")
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .boxviPressClickable(pressedScale = 0.985f) { vm.downloadTransactionPdf(tx) }
                                     .padding(horizontal = 16.dp, vertical = 13.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = formatInvoiceProvider(tx.provider),
+                                        text = formatted.providerLabel,
                                         color = c.text,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
@@ -1029,7 +945,7 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = subLine.ifBlank { "TorBox Billing" },
+                                        text = formatted.subtitle,
                                         color = c.textMuted,
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
@@ -1045,13 +961,19 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = statusText,
+                                        text = formatted.statusLabel,
                                         color = statusColor,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
                                     )
                                 }
+                                Icon(
+                                    imageVector = Icons.Rounded.PictureAsPdf,
+                                    contentDescription = "Download Invoice PDF",
+                                    tint = c.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -1059,7 +981,7 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
             }
         }
 
-        // Section 4: Danger Zone — Delete TorBox Account (1:1 with demo lines 3129-3131)
+        // Section 4: Danger Zone — Delete TorBox Account
         item(key = "acc-delete") {
             BoxviCard(radius = 22.dp, borderColor = c.danger.copy(alpha = 0.38f)) {
                 BoxviSettingsRow(
@@ -1074,37 +996,7 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
         }
     }
 
-    // Reset API Key Bottom Sheet (matches demo confirmRotateKey)
-    if (showRotateSheet) {
-        ModalBottomSheet(onDismissRequest = { showRotateSheet = false }, containerColor = c.surface) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .padding(bottom = 30.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text("Reset API Key?", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                Text(
-                    text = "Generates a new TorBox API key immediately. Other apps using your old key will need updating. Boxvi saves the new key automatically.",
-                    color = c.textMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-                ConnectedButtonBar(
-                    items = listOf(
-                        ConnectedActionItem("Cancel", onClick = { showRotateSheet = false }),
-                        ConnectedActionItem("Reset Key", active = true, onClick = {
-                            showRotateSheet = false
-                            vm.rotateApiKey()
-                        })
-                    )
-                )
-            }
-        }
-    }
-
-    // Delete TorBox Account Bottom Sheet (matches demo openDeleteAccountSheet + TorBox 2-step email confirmation)
+    // Delete TorBox Account Bottom Sheet
     if (showDeleteSheet) {
         var code by remember { mutableStateOf("") }
         ModalBottomSheet(onDismissRequest = { showDeleteSheet = false }, containerColor = c.surface) {
@@ -1176,7 +1068,214 @@ private fun AccountSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 3. APPEARANCE (7 Palettes incl. B&W Dark & B&W Light, Clean Titles, Haptics)
+// 3. DOWNLOAD SERVER (CDN) — All 20 Official TorBox Hyperdrive Nodes + Live Speedtest
+// =============================================================================
+@Composable
+private fun CdnSelectorSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
+    val c = LocalBoxviColors.current
+    val activeCode = remember(ui.torboxSettings.cdnSelection) {
+        normalizeCdnCode(ui.torboxSettings.cdnSelection)
+    }
+    val nodes = ui.cdnNodes
+    val grouped = remember(nodes) {
+        val order = listOf("Global", "Americas", "Europe", "Asia-Pacific & Africa", "Other Regions")
+        val byGroup = nodes.groupBy { it.group }
+        val orderedKeys = order.filter { byGroup.containsKey(it) } + byGroup.keys.filter { it !in order }
+        orderedKeys.map { g -> g to (byGroup[g] ?: emptyList()) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (nodes.isEmpty()) vm.loadCdnNodes(forceRefresh = true)
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "cdn-hero") {
+            BoxviCard(radius = 22.dp, ambientGlow = c.accentCyan) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Active Server", color = c.textMuted, fontSize = 11.5.sp)
+                            Text(
+                                text = cdnDisplayLabel(activeCode),
+                                color = c.text,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BoxviBadge(activeCode.uppercase(), c.accentCyan)
+                    }
+                    ui.lastCdnBenchmark?.let { bench ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.surfaceHigh)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Last test · ${bench.name}",
+                                color = c.textMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text(
+                                text = "${bench.pingMs} ms · ${formatDecimal(bench.speedMbps, 1)} MB/s",
+                                color = c.accentGreen,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    val busyActive = ui.benchmarkingCdnCode == activeCode
+                    Button(
+                        onClick = { vm.benchmarkCdn(activeCode) },
+                        enabled = ui.benchmarkingCdnCode == null,
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
+                    ) {
+                        if (busyActive) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = c.onPillActive
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Testing active server…", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        } else {
+                            Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Test Active Server", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        grouped.forEach { (groupName, groupNodes) ->
+            item(key = "cdn-grp-$groupName") {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    SectionLabel(groupName, accentColor = c.primary)
+                    BoxviCard(radius = 22.dp) {
+                        Column {
+                            groupNodes.forEachIndexed { idx, node ->
+                                if (idx > 0) BoxviHairline()
+                                val selected = normalizeCdnCode(node.code) == activeCode
+                                val testingThis = ui.benchmarkingCdnCode == normalizeCdnCode(node.code)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (selected) c.primary.copy(alpha = 0.08f) else Color.Transparent)
+                                        .boxviPressClickable(pressedScale = 0.985f) {
+                                            if (!selected) vm.selectCdn(node.code)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(node.flag, fontSize = 18.sp)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = node.name,
+                                                color = c.text,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (node.closest) {
+                                                BoxviBadge("Nearest", c.accentGreen)
+                                            }
+                                        }
+                                        val nodePing = node.pingMs
+                                        val nodeSpeed = node.speedMbps
+                                        val detail = when {
+                                            nodePing != null && nodeSpeed != null ->
+                                                "${node.code.uppercase()} · $nodePing ms · ${formatDecimal(nodeSpeed, 1)} MB/s"
+                                            node.code.equals("auto", true) ->
+                                                "AUTO · Automatic nearest Hyperdrive edge"
+                                            else -> node.code.uppercase()
+                                        }
+                                        Text(
+                                            text = detail,
+                                            color = if (nodePing != null) c.accentCyan else c.textMuted,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = if (nodePing != null) FontFamily.Monospace else FontFamily.Default,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.surfaceHigh)
+                                            .border(0.75.dp, c.borderStrong, CircleShape)
+                                            .boxviPressClickable(enabled = ui.benchmarkingCdnCode == null) {
+                                                vm.benchmarkCdn(node.code)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (testingThis) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = c.primary
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Speed, null, tint = c.textMuted, modifier = Modifier.size(13.dp))
+                                        }
+                                        Text(
+                                            text = if (testingThis) "…" else "Test",
+                                            color = c.text,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(c.primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Check, "Selected", tint = c.onPrimary, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// 4. APPEARANCE
 // =============================================================================
 @Composable
 private fun AppearanceSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
@@ -1267,7 +1366,7 @@ private fun AppearanceSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 4. NOTIFICATIONS (Guided Telegram / Discord / Webhook setup + Test button!)
+// 5. NOTIFICATIONS (Local Phone Completion Alerts + TorBox Remote Channels)
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1275,14 +1374,97 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
     val c = LocalBoxviColors.current
     val ctx = LocalContext.current
     var setupChannel by remember { mutableStateOf<String?>(null) }
+    var hasNotifPermission by remember { mutableStateOf(BoxviNotifications.hasPostPermission(ctx)) }
 
-    val emailOn = vm.getTorBoxSettingBool("email_notifications", false)
-    val rssOn = vm.getTorBoxSettingBool("rss_notifications", false)
-    val tgId = vm.getTorBoxSettingString("telegram_id")
-    val dcId = vm.getTorBoxSettingString("discord_id")
-    val whUrl = vm.getTorBoxSettingString("webhook_url")
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || BoxviNotifications.hasPostPermission(ctx)
+        if (!granted) {
+            vm.showToast("Notification permission denied in Android settings")
+        }
+    }
+
+    val tb = ui.torboxSettings
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Section 1: Phone Alerts (100% local Android notifications, zero FCM)
+        item { SectionLabel("Phone Alerts", accentColor = c.primary) }
+        item {
+            BoxviCard(radius = 22.dp) {
+                Column {
+                    if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(c.accentAmber.copy(alpha = 0.12f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.NotificationsActive, null, tint = c.accentAmber, modifier = Modifier.size(19.dp))
+                            Text(
+                                text = "Allow Android notification permission so Boxvi can alert you when downloads finish.",
+                                color = c.text,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Allow",
+                                color = c.accentAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.accentAmber.copy(alpha = 0.20f))
+                                    .boxviPressClickable { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        BoxviHairline()
+                    }
+                    BoxviSettingsRow(
+                        icon = Icons.Rounded.CloudDone,
+                        iconTint = c.accentGreen,
+                        title = "Cloud Transfer Completed",
+                        subtitle = "Alert when TorBox finishes or fails a torrent, NZB, or link",
+                        trailing = {
+                            Switch(
+                                checked = ui.prefs.phoneCloudAlerts,
+                                onCheckedChange = { enabled ->
+                                    vm.setPhoneCloudAlerts(enabled)
+                                    if (enabled && !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                            )
+                        }
+                    )
+                    BoxviHairline()
+                    BoxviSettingsRow(
+                        icon = Icons.Rounded.DownloadDone,
+                        iconTint = c.accentCyan,
+                        title = "Device Download Finished",
+                        subtitle = "Alert when a file finishes saving to Downloads/Boxvi",
+                        trailing = {
+                            Switch(
+                                checked = ui.prefs.phoneDeviceAlerts,
+                                onCheckedChange = { enabled ->
+                                    vm.setPhoneDeviceAlerts(enabled)
+                                    if (enabled && !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // Section 2: TorBox Account Channels
+        item { SectionLabel("TorBox Channels", accentColor = c.primary) }
         item {
             BoxviCard(radius = 22.dp) {
                 Column {
@@ -1292,8 +1474,8 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         title = "Email Alerts",
                         subtitle = "Sent to your registered TorBox email",
                         trailing = {
-                            Switch(checked = emailOn, onCheckedChange = {
-                                vm.updateTorBoxSetting("""{"email_notifications":$it}""")
+                            Switch(checked = tb.emailNotifications, onCheckedChange = {
+                                vm.updateTorBoxSetting(buildBoolSettingPatch("email_notifications", it))
                             })
                         }
                     )
@@ -1302,10 +1484,10 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         icon = Icons.Rounded.RssFeed,
                         iconTint = c.accentAmber,
                         title = "Notification RSS Feed",
-                        subtitle = if (rssOn) "Active — tap to copy private URL" else "Publish alerts to your RSS reader",
+                        subtitle = if (tb.rssNotifications) "Active — tap to copy private URL" else "Publish alerts to your RSS reader",
                         trailing = {
-                            Switch(checked = rssOn, onCheckedChange = {
-                                vm.updateTorBoxSetting("""{"rss_notifications":$it}""")
+                            Switch(checked = tb.rssNotifications, onCheckedChange = {
+                                vm.updateTorBoxSetting(buildBoolSettingPatch("rss_notifications", it))
                             })
                         },
                         onClick = {
@@ -1320,7 +1502,7 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
             }
         }
 
-        item { SectionLabel("Guided External Channels", accentColor = c.primary) }
+        item { SectionLabel("External Channels", accentColor = c.primary) }
         item {
             BoxviCard(radius = 22.dp) {
                 Column {
@@ -1328,10 +1510,10 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         icon = Icons.AutoMirrored.Rounded.Send,
                         iconTint = c.accentCyan,
                         title = "Telegram Bot",
-                        subtitle = if (tgId.isNotBlank()) "Connected · •••${tgId.takeLast(4)}" else "Start TorBox bot & enter Chat ID",
+                        subtitle = if (tb.telegramId.isNotBlank()) "Connected · •••${tb.telegramId.takeLast(4)}" else "Start TorBox bot & enter Chat ID",
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TrailingPill(if (tgId.isNotBlank()) "Connected" else "Set up", positive = tgId.isNotBlank())
+                                TrailingPill(if (tb.telegramId.isNotBlank()) "Connected" else "Set up", positive = tb.telegramId.isNotBlank())
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
                             }
                         },
@@ -1342,10 +1524,10 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         icon = Icons.Rounded.Forum,
                         iconTint = Color(0xFF60A5FA),
                         title = "Discord Direct Messages",
-                        subtitle = if (dcId.isNotBlank()) "Connected · •••${dcId.takeLast(4)}" else "Join TorBox Discord & paste User ID",
+                        subtitle = if (tb.discordId.isNotBlank()) "Connected · •••${tb.discordId.takeLast(4)}" else "Join TorBox Discord & paste User ID",
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TrailingPill(if (dcId.isNotBlank()) "Connected" else "Set up", positive = dcId.isNotBlank())
+                                TrailingPill(if (tb.discordId.isNotBlank()) "Connected" else "Set up", positive = tb.discordId.isNotBlank())
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
                             }
                         },
@@ -1356,10 +1538,10 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         icon = Icons.Rounded.Webhook,
                         iconTint = c.accentGreen,
                         title = "Custom Webhook",
-                        subtitle = if (whUrl.isNotBlank()) "Webhook saved" else "Discord channel, ntfy.sh or Home Assistant",
+                        subtitle = if (tb.webhookUrl.isNotBlank()) "Webhook saved" else "Discord channel, ntfy.sh or Home Assistant",
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TrailingPill(if (whUrl.isNotBlank()) "Connected" else "Set up", positive = whUrl.isNotBlank())
+                                TrailingPill(if (tb.webhookUrl.isNotBlank()) "Connected" else "Set up", positive = tb.webhookUrl.isNotBlank())
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.textMuted, modifier = Modifier.size(19.dp))
                             }
                         },
@@ -1385,9 +1567,9 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
         var value by remember(ch) {
             mutableStateOf(
                 when (ch) {
-                    "telegram" -> tgId
-                    "discord" -> dcId
-                    else -> whUrl
+                    "telegram" -> tb.telegramId
+                    "discord" -> tb.discordId
+                    else -> tb.webhookUrl
                 }
             )
         }
@@ -1433,13 +1615,7 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                 )
                 Button(
                     onClick = {
-                        val v = value.trim()
-                        val jsonPatch = when (ch) {
-                            "telegram" -> """{"telegram_id":"$v","telegram_notifications":${v.isNotEmpty()}}"""
-                            "discord" -> """{"discord_id":"$v","discord_notifications":${v.isNotEmpty()}}"""
-                            else -> """{"webhook_url":"$v","webhook_notifications":${v.isNotEmpty()}}"""
-                        }
-                        vm.updateTorBoxSetting(jsonPatch, "Channel saved")
+                        vm.updateTorBoxSetting(buildNotificationChannelPatch(ch, value), "Channel saved")
                         setupChannel = null
                     },
                     modifier = Modifier.fillMaxWidth().height(46.dp),
@@ -1452,7 +1628,7 @@ private fun NotificationsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 5. SECURITY & PRIVACY
+// 6. SECURITY & PRIVACY
 // =============================================================================
 @Composable
 private fun SecuritySubPage(ui: BoxviUiState, vm: BoxviViewModel) {
@@ -1491,7 +1667,7 @@ private fun SecuritySubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 6. DEVICE DOWNLOADS SETTINGS
+// 7. DEVICE DOWNLOADS SETTINGS
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1592,82 +1768,184 @@ private fun DeviceDownloadsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 7. CLOUD STORAGE (Top "Not Affiliated with Boxvi" Disclaimer, NO Dropbox,
-//    Guided 5 Providers + Separate MEGA Download Speed Booster w/ Red Warning)
+// 8. CLOUD & STORAGE HUB (Merged TorBox Rules + 5 Official Cloud Providers, NO Dropbox)
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CloudStorageSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
+private fun CloudHubSubPage(ui: BoxviUiState, vm: BoxviViewModel, initialTab: Int = 0) {
     val c = LocalBoxviColors.current
     val ctx = LocalContext.current
+    val tb = ui.torboxSettings
+    var tabIdx by remember(initialTab) { mutableIntStateOf(initialTab) }
     var activeGuide by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Mandatory top third-party disclaimer (exact demo lines 3210-3213)
         item {
-            BoxviCard(
-                radius = 20.dp,
-                bgColor = c.accentAmber.copy(alpha = 0.14f),
-                borderColor = c.accentAmber.copy(alpha = 0.34f)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Icon(Icons.Rounded.GppMaybe, null, tint = c.accentAmber, modifier = Modifier.size(18.dp))
-                        Text("Third-Party Services · Not Affiliated with Boxvi", color = c.accentAmber, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text(
-                        text = "Boxvi has no servers of its own. Transfers run directly between TorBox and the service you connect. Linking any account is optional.",
-                        color = c.text,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-            }
+            MorphingSegmentedBar(
+                options = listOf("TorBox Rules", "Cloud Storage"),
+                selectedIndex = tabIdx,
+                onSelect = { tabIdx = it }
+            )
         }
 
-        item { SectionLabel("Cloud Upload Destinations", accentColor = c.primary) }
-        item {
-            BoxviCard(radius = 22.dp) {
-                Column {
-                    CloudRow("Google Drive", "OAuth via torbox.app · Tap for steps", Color(0xFF60A5FA), false) { activeGuide = "gdrive" }
-                    BoxviHairline()
-                    CloudRow("Microsoft OneDrive", "OAuth via torbox.app · Tap for steps", c.accentCyan, false) { activeGuide = "onedrive" }
-                    BoxviHairline()
-                    CloudRow("Gofile", if (ui.prefs.gofileToken.isNotBlank()) "Token saved" else "Guest or account token", c.accentGreen, ui.prefs.gofileToken.isNotBlank()) { activeGuide = "gofile" }
-                    BoxviHairline()
-                    CloudRow("Pixeldrain", if (ui.prefs.pixeldrainToken.isNotBlank()) "API key saved" else "Requires API key · Max 100 GB", c.accentPurple, ui.prefs.pixeldrainToken.isNotBlank()) { activeGuide = "pixeldrain" }
-                    BoxviHairline()
-                    CloudRow("1Fichier", if (ui.prefs.oneFichierToken.isNotBlank()) "API key saved" else "Guest or key · Max 2 GB", c.accentAmber, ui.prefs.oneFichierToken.isNotBlank()) { activeGuide = "1fichier" }
-                }
-            }
-        }
-
-        item { SectionLabel("Download Speed Booster", accentColor = c.primary) }
-        item {
-            BoxviCard(radius = 22.dp, borderColor = c.danger.copy(alpha = 0.40f)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BoxviSettingsRow(
-                        icon = Icons.Rounded.Bolt,
-                        iconTint = c.danger,
-                        title = "MEGA Account",
-                        subtitle = "Speeds up downloading MEGA links into TorBox",
-                        trailing = { TrailingPill("Set up", danger = true) },
-                        onClick = { activeGuide = "mega" }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(c.dangerBg)
-                            .padding(11.dp)
-                    ) {
-                        Text(
-                            text = "Important: MEGA requires saving your MEGA email and password on TorBox servers. Never reuse your main password.",
-                            color = c.danger,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.SemiBold
+        if (tabIdx == 0) {
+            item {
+                BoxviCard(radius = 22.dp) {
+                    Column {
+                        Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Text("Default Seeding", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            ConnectedButtonBar(
+                                items = listOf("Auto", "Always", "Never").mapIndexed { idx, label ->
+                                    ConnectedActionItem(
+                                        label = label,
+                                        active = (tb.seedTorrents - 1).coerceIn(0, 2) == idx,
+                                        onClick = { vm.updateTorBoxSetting(buildIntSettingPatch("seed_torrents", idx + 1)) }
+                                    )
+                                }
+                            )
+                        }
+                        BoxviHairline()
+                        BoxviSettingsRow(
+                            icon = Icons.Rounded.FolderZip,
+                            iconTint = Color(0xFF60A5FA),
+                            title = "Allow ZIP Links",
+                            subtitle = "Bundle multi-file folders as one ZIP",
+                            trailing = {
+                                Switch(checked = tb.allowZipped, onCheckedChange = {
+                                    vm.updateTorBoxSetting(buildBoolSettingPatch("allow_zipped", it))
+                                })
+                            }
                         )
+                        BoxviHairline()
+                        BoxviSettingsRow(
+                            icon = Icons.Rounded.Link,
+                            iconTint = c.accentCyan,
+                            title = "Clean Filenames in Links",
+                            subtitle = "Shows exact filename in video players",
+                            trailing = {
+                                Switch(checked = tb.appendFilenameToLinks, onCheckedChange = {
+                                    vm.updateTorBoxSetting(buildBoolSettingPatch("append_filename_to_links", it))
+                                })
+                            }
+                        )
+                        BoxviHairline()
+                        BoxviSettingsRow(
+                            icon = Icons.Rounded.Dns,
+                            iconTint = c.accentGreen,
+                            title = "Show Tracker on Cards",
+                            subtitle = "Display active tracker info on Home",
+                            trailing = {
+                                Switch(checked = tb.showTrackerInfo, onCheckedChange = {
+                                    vm.updateTorBoxSetting(buildBoolSettingPatch("show_tracker_info", it))
+                                })
+                            }
+                        )
+                        BoxviHairline()
+                        BoxviSettingsRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            iconTint = c.accentAmber,
+                            title = "TorBox AI Assistant",
+                            subtitle = "Show AI helper button on Home",
+                            trailing = {
+                                Switch(checked = !tb.disableAi, onCheckedChange = {
+                                    vm.updateTorBoxSetting(buildBoolSettingPatch("disable_ai", !it))
+                                })
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            item {
+                BoxviCard(
+                    radius = 20.dp,
+                    bgColor = c.accentAmber.copy(alpha = 0.14f),
+                    borderColor = c.accentAmber.copy(alpha = 0.34f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(Icons.Rounded.GppMaybe, null, tint = c.accentAmber, modifier = Modifier.size(18.dp))
+                            Text("Third-Party Services · Not Affiliated with Boxvi", color = c.accentAmber, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text(
+                            text = "Boxvi has no servers of its own. Transfers run directly between TorBox and the service you connect. Keys sync straight to your TorBox account.",
+                            color = c.text,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+
+            item { SectionLabel("Cloud Upload Destinations", accentColor = c.primary) }
+            item {
+                BoxviCard(radius = 22.dp) {
+                    Column {
+                        CloudRow(
+                            name = "Google Drive",
+                            sub = if (tb.googleDriveFolderId.isNotBlank()) "Folder ID saved · OAuth via torbox.app" else "OAuth via torbox.app · Optional Folder ID",
+                            tint = Color(0xFF60A5FA),
+                            linked = tb.googleDriveFolderId.isNotBlank()
+                        ) { activeGuide = "gdrive" }
+                        BoxviHairline()
+                        CloudRow(
+                            name = "Microsoft OneDrive",
+                            sub = if (tb.onedriveSavePath.isNotBlank()) "Path: ${tb.onedriveSavePath}" else "OAuth via torbox.app · Optional Save Path",
+                            tint = c.accentCyan,
+                            linked = tb.onedriveSavePath.isNotBlank()
+                        ) { activeGuide = "onedrive" }
+                        BoxviHairline()
+                        CloudRow(
+                            name = "Gofile",
+                            sub = if (tb.gofileApiKey.isNotBlank()) "API key synced on TorBox" else "Guest or account API key",
+                            tint = c.accentGreen,
+                            linked = tb.gofileApiKey.isNotBlank()
+                        ) { activeGuide = "gofile" }
+                        BoxviHairline()
+                        CloudRow(
+                            name = "Pixeldrain",
+                            sub = if (tb.pixeldrainApiKey.isNotBlank()) "API key synced on TorBox" else "Requires API key · Max 100 GB",
+                            tint = c.accentPurple,
+                            linked = tb.pixeldrainApiKey.isNotBlank()
+                        ) { activeGuide = "pixeldrain" }
+                        BoxviHairline()
+                        CloudRow(
+                            name = "1Fichier",
+                            sub = if (tb.onefichierApiKey.isNotBlank()) "API key synced on TorBox" else "Guest or API key · Max 2 GB",
+                            tint = c.accentAmber,
+                            linked = tb.onefichierApiKey.isNotBlank()
+                        ) { activeGuide = "1fichier" }
+                    }
+                }
+            }
+
+            item { SectionLabel("Download Speed Booster", accentColor = c.primary) }
+            item {
+                BoxviCard(radius = 22.dp, borderColor = c.danger.copy(alpha = 0.40f)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BoxviSettingsRow(
+                            icon = Icons.Rounded.Bolt,
+                            iconTint = c.danger,
+                            title = "MEGA Account",
+                            subtitle = "Speeds up downloading MEGA links into TorBox",
+                            trailing = { TrailingPill("Set up", danger = true) },
+                            onClick = { activeGuide = "mega" }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.dangerBg)
+                                .padding(11.dp)
+                        ) {
+                            Text(
+                                text = "Important: MEGA requires saving your MEGA email and password on TorBox servers. Never reuse your main password.",
+                                color = c.danger,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -1675,12 +1953,14 @@ private fun CloudStorageSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
     }
 
     activeGuide?.let { prov ->
-        var tokenInput by remember(prov) {
+        var valueInput by remember(prov) {
             mutableStateOf(
                 when (prov) {
-                    "gofile" -> ui.prefs.gofileToken
-                    "pixeldrain" -> ui.prefs.pixeldrainToken
-                    "1fichier" -> ui.prefs.oneFichierToken
+                    "gdrive" -> tb.googleDriveFolderId
+                    "onedrive" -> tb.onedriveSavePath
+                    "gofile" -> tb.gofileApiKey
+                    "pixeldrain" -> tb.pixeldrainApiKey
+                    "1fichier" -> tb.onefichierApiKey
                     else -> ""
                 }
             )
@@ -1695,20 +1975,29 @@ private fun CloudStorageSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
             ) {
                 when (prov) {
                     "gdrive", "onedrive" -> {
-                        val label = if (prov == "gdrive") "Google Drive" else "OneDrive"
+                        val isDrive = prov == "gdrive"
+                        val label = if (isDrive) "Google Drive" else "OneDrive"
+                        val settingKey = if (isDrive) "google_drive_folder_id" else "onedrive_save_path"
                         Text("Connect $label", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
-                        GuideStepRow(1, "Tap Open TorBox Integrations below to authorize $label directly in your browser.")
-                        GuideStepRow(2, "Approve access on your $label account — TorBox links it server-side.")
-                        GuideStepRow(3, "Return to Boxvi and send any file from Details → Cloud with zero mobile data.")
-                        Button(
-                            onClick = {
-                                openCustomTab(ctx, "https://torbox.app/settings?section=integrations")
-                                activeGuide = null
-                            },
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
-                        ) { Text("Open TorBox Integrations", fontWeight = FontWeight.ExtraBold) }
+                        GuideStepRow(1, "Tap Open TorBox Integrations below to authorize $label directly on torbox.app.")
+                        GuideStepRow(2, if (isDrive) "Optional: paste a target Google Drive Folder ID below and save to TorBox." else "Optional: set a target OneDrive Save Path below (e.g. /TorBox).")
+                        SlimInputBox(
+                            value = valueInput,
+                            onValueChange = { valueInput = it },
+                            placeholder = if (isDrive) "Google Drive Folder ID (optional)" else "OneDrive Save Path (optional)",
+                            mono = true
+                        )
+                        ConnectedButtonBar(
+                            items = listOf(
+                                ConnectedActionItem("Open Integrations", icon = Icons.Rounded.NorthEast) {
+                                    openCustomTab(ctx, "https://torbox.app/settings?section=integrations")
+                                },
+                                ConnectedActionItem("Save Setting", active = true) {
+                                    vm.updateTorBoxSetting(buildStringSettingPatch(settingKey, valueInput), "$label setting saved")
+                                    activeGuide = null
+                                }
+                            )
+                        )
                     }
                     "mega" -> {
                         Text("MEGA Download Speed Booster", color = c.danger, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
@@ -1717,7 +2006,7 @@ private fun CloudStorageSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         SlimInputBox(value = megaPass, onValueChange = { megaPass = it }, placeholder = "MEGA password (use a unique password)", password = true)
                         Button(
                             onClick = {
-                                vm.updateTorBoxSetting("""{"mega_email":"${megaEmail.trim()}","mega_password":"${megaPass}"}""", "MEGA booster updated")
+                                vm.updateTorBoxSetting(buildMegaCredentialsPatch(megaEmail, megaPass), "MEGA booster updated")
                                 activeGuide = null
                             },
                             enabled = megaEmail.isNotBlank() && megaPass.isNotBlank(),
@@ -1727,30 +2016,30 @@ private fun CloudStorageSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                         ) { Text("Save to TorBox", fontWeight = FontWeight.ExtraBold) }
                     }
                     else -> {
-                        val title = when (prov) {
-                            "pixeldrain" -> "Pixeldrain API Key (Required)"
-                            "1fichier" -> "1Fichier API Key (Optional)"
-                            else -> "Gofile Account Token (Optional)"
+                        val (title, keyName) = when (prov) {
+                            "pixeldrain" -> "Pixeldrain API Key" to "pixeldrain_api_key"
+                            "1fichier" -> "1Fichier API Key" to "onefichier_api_key"
+                            else -> "Gofile API Key" to "gofile_api_key"
                         }
                         Text(title, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
                         if (prov == "pixeldrain") {
                             GuideStepRow(1, "Sign in to pixeldrain.com and open User → API Keys.")
                             GuideStepRow(2, "Create an API key and paste it below (max 100 GB per transfer).")
                         } else if (prov == "1fichier") {
-                            GuideStepRow(1, "1Fichier works without a key as guest (max 2 GB), or paste your key from 1fichier.com.")
+                            GuideStepRow(1, "1Fichier works without a key as guest (max 2 GB), or paste your API key from 1fichier.com.")
                         } else {
-                            GuideStepRow(1, "Gofile works as guest out of the box, or paste your token from gofile.io/myProfile.")
+                            GuideStepRow(1, "Gofile works as guest out of the box, or paste your account token from gofile.io/myProfile.")
                         }
-                        SlimInputBox(value = tokenInput, onValueChange = { tokenInput = it }, placeholder = "Paste API key / token", mono = true)
+                        SlimInputBox(value = valueInput, onValueChange = { valueInput = it }, placeholder = "Paste API key (empty to clear)", mono = true)
                         Button(
                             onClick = {
-                                vm.saveCloudToken(prov, tokenInput)
+                                vm.updateTorBoxSetting(buildStringSettingPatch(keyName, valueInput), "$title saved to TorBox")
                                 activeGuide = null
                             },
                             modifier = Modifier.fillMaxWidth().height(46.dp),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
-                        ) { Text("Save Token", fontWeight = FontWeight.ExtraBold) }
+                        ) { Text("Save to TorBox", fontWeight = FontWeight.ExtraBold) }
                     }
                 }
             }
@@ -1777,155 +2066,120 @@ private fun CloudRow(name: String, sub: String, tint: Color, linked: Boolean, on
 }
 
 // =============================================================================
-// 8. TORBOX CLOUD RULES (Clean 5 Core Settings!)
-// =============================================================================
-@Composable
-private fun CloudRulesSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
-    val c = LocalBoxviColors.current
-    val seedPref = vm.getTorBoxSettingInt("seed_torrents", 1)
-    val allowZip = vm.getTorBoxSettingBool("allow_zipped", true)
-    val appendNames = vm.getTorBoxSettingBool("append_filename_to_links", true)
-    val showTrackers = vm.getTorBoxSettingBool("show_tracker_info", true)
-    val aiEnabled = !vm.getTorBoxSettingBool("disable_ai", false)
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            BoxviCard(radius = 22.dp) {
-                Column {
-                    Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("Default Seeding", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                        ConnectedButtonBar(
-                            items = listOf("Auto", "Always", "Never").mapIndexed { idx, label ->
-                                ConnectedActionItem(
-                                    label = label,
-                                    active = (seedPref - 1).coerceIn(0, 2) == idx,
-                                    onClick = { vm.updateTorBoxSetting("""{"seed_torrents":${idx + 1}}""") }
-                                )
-                            }
-                        )
-                    }
-                    BoxviHairline()
-                    BoxviSettingsRow(
-                        icon = Icons.Rounded.FolderZip,
-                        iconTint = Color(0xFF60A5FA),
-                        title = "Allow ZIP Links",
-                        subtitle = "Bundle multi-file folders as one ZIP",
-                        trailing = { Switch(checked = allowZip, onCheckedChange = { vm.updateTorBoxSetting("""{"allow_zipped":$it}""") }) }
-                    )
-                    BoxviHairline()
-                    BoxviSettingsRow(
-                        icon = Icons.Rounded.Link,
-                        iconTint = c.accentCyan,
-                        title = "Clean Filenames in Links",
-                        subtitle = "Shows exact filename in video players",
-                        trailing = { Switch(checked = appendNames, onCheckedChange = { vm.updateTorBoxSetting("""{"append_filename_to_links":$it}""") }) }
-                    )
-                    BoxviHairline()
-                    BoxviSettingsRow(
-                        icon = Icons.Rounded.Dns,
-                        iconTint = c.accentGreen,
-                        title = "Show Tracker on Cards",
-                        subtitle = "Display active tracker info on Home",
-                        trailing = { Switch(checked = showTrackers, onCheckedChange = { vm.updateTorBoxSetting("""{"show_tracker_info":$it}""") }) }
-                    )
-                    BoxviHairline()
-                    BoxviSettingsRow(
-                        icon = Icons.Rounded.AutoAwesome,
-                        iconTint = c.accentAmber,
-                        title = "TorBox AI Assistant",
-                        subtitle = "Show AI helper button on Home",
-                        trailing = { Switch(checked = aiEnabled, onCheckedChange = { vm.updateTorBoxSetting("""{"disable_ai":${!it}}""") }) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-// =============================================================================
-// 9. RSS & TAGS (With Live RSS Filter Tester Sheet!)
+// 9. RSS, TAGS & TOOLS HUB (RSS Edit/Items + Tag Rename/Delete + WebDAV/Sites/NNTP/Inspector)
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RssTagsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
+private fun RssToolsSubPage(ui: BoxviUiState, vm: BoxviViewModel, initialTab: Int = 0) {
     val c = LocalBoxviColors.current
-    var subIdx by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    val tb = ui.torboxSettings
+    var mainTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var toolsSubTab by remember { mutableIntStateOf(0) }
     var showAddRss by remember { mutableStateOf(false) }
+    var editingFeed by remember { mutableStateOf<RssFeedItem?>(null) }
+    var expandedFeedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var renamingTag by remember { mutableStateOf<TagRecord?>(null) }
+    var hosterQuery by remember { mutableStateOf("") }
+    var inspectorInput by remember { mutableStateOf("") }
+    val parsedItems = remember(inspectorInput) {
+        if (inspectorInput.isBlank()) emptyList()
+        else runCatching { parseLinksInput(inspectorInput) }.getOrDefault(emptyList())
+    }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            ConnectedButtonBar(
-                items = listOf(
-                    ConnectedActionItem("RSS Feeds (${ui.rssFeeds.size})", active = subIdx == 0, onClick = { subIdx = 0 }),
-                    ConnectedActionItem("Tags (${ui.tags.size})", active = subIdx == 1, onClick = { subIdx = 1 })
-                )
+            MorphingSegmentedBar(
+                options = listOf("RSS (${ui.rssFeeds.size})", "Tags (${ui.tags.size})", "Tools"),
+                selectedIndex = mainTab,
+                onSelect = { mainTab = it }
             )
         }
-        if (subIdx == 0) {
-            item {
-                Button(
-                    onClick = { showAddRss = true },
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
-                ) {
-                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Test & Add RSS Feed", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-            if (ui.rssFeeds.isEmpty()) {
-                item { BoxviCard(radius = 22.dp) { Text("No RSS feeds configured yet.", color = c.textMuted, fontSize = 12.5.sp, modifier = Modifier.padding(16.dp)) } }
-            } else {
-                items(ui.rssFeeds, key = { it.id }) { feed ->
-                    BoxviCard(
-                        radius = 22.dp,
-                        ambientGlow = if (feed.status == "active") c.accentAmber else null
+
+        when (mainTab) {
+            0 -> {
+                item {
+                    Button(
+                        onClick = { showAddRss = true },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(feed.name, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
-                                BoxviBadge(feed.status, if (feed.status == "active") c.accentGreen else c.accentAmber)
-                            }
-                            Text(feed.url, color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            ConnectedButtonBar(
-                                items = listOf(
-                                    ConnectedActionItem("Scan Now", onClick = { vm.controlRssFeed(feed.id, "update") }),
-                                    ConnectedActionItem(if (feed.status == "paused") "Resume" else "Pause", onClick = { vm.controlRssFeed(feed.id, if (feed.status == "paused") "resume" else "pause") }),
-                                    ConnectedActionItem("Delete", iconTint = c.danger, onClick = { vm.controlRssFeed(feed.id, "delete") })
-                                )
-                            )
-                        }
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Test & Add RSS Feed", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
-            }
-        } else {
-            if (ui.tags.isEmpty()) {
-                item { BoxviCard(radius = 22.dp) { Text("No tags created yet. Add tags from any item's Details → Info tab.", color = c.textMuted, fontSize = 12.5.sp, modifier = Modifier.padding(16.dp)) } }
-            } else {
-                item {
-                    BoxviCard(radius = 22.dp) {
-                        Column {
-                            ui.tags.forEachIndexed { idx, tag ->
-                                if (idx > 0) BoxviHairline()
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(tag.name, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
-                                        Text("${tag.count} items · ${formatBytes(tag.totalBytes)}", color = c.textMuted, fontSize = 11.5.sp)
-                                    }
-                                    Box(
+                if (ui.rssFeeds.isEmpty()) {
+                    item {
+                        BoxviCard(radius = 22.dp) {
+                            Text("No RSS feeds configured yet.", color = c.textMuted, fontSize = 12.5.sp, modifier = Modifier.padding(16.dp))
+                        }
+                    }
+                } else {
+                    items(ui.rssFeeds, key = { it.id }) { feed ->
+                        val isExpanded = expandedFeedIds.contains(feed.id)
+                        val feedEntries = ui.rssItemsByFeed[feed.id]
+                        BoxviCard(
+                            radius = 22.dp,
+                            ambientGlow = if (feed.status == "active") c.accentAmber else null
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(feed.name, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f).padding(end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    BoxviBadge(feed.status, if (feed.status == "active") c.accentGreen else c.accentAmber)
+                                }
+                                Text(feed.url, color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                ConnectedButtonBar(
+                                    items = listOf(
+                                        ConnectedActionItem("Scan", onClick = { vm.controlRssFeed(feed.id, "update") }),
+                                        ConnectedActionItem("Edit", onClick = { editingFeed = feed }),
+                                        ConnectedActionItem(if (isExpanded) "Hide" else "Items", active = isExpanded) {
+                                            if (isExpanded) {
+                                                expandedFeedIds = expandedFeedIds - feed.id
+                                            } else {
+                                                expandedFeedIds = expandedFeedIds + feed.id
+                                                vm.loadRssFeedItems(feed.id)
+                                            }
+                                        }
+                                    )
+                                )
+                                ConnectedButtonBar(
+                                    items = listOf(
+                                        ConnectedActionItem(
+                                            label = if (feed.status == "paused") "Resume" else "Pause",
+                                            onClick = { vm.controlRssFeed(feed.id, if (feed.status == "paused") "resume" else "pause") }
+                                        ),
+                                        ConnectedActionItem("Delete", iconTint = c.danger, onClick = { vm.controlRssFeed(feed.id, "delete") })
+                                    )
+                                )
+                                if (isExpanded) {
+                                    Column(
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(c.dangerBg)
-                                            .boxviPressClickable { vm.deleteTag(tag.name) },
-                                        contentAlignment = Alignment.Center
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.surfaceHigh)
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, "Delete tag", tint = c.danger, modifier = Modifier.size(17.dp))
+                                        when {
+                                            feedEntries == null -> Text("Loading feed items…", color = c.textMuted, fontSize = 11.5.sp)
+                                            feedEntries.isEmpty() -> Text("No scraped items recorded for this feed yet.", color = c.textMuted, fontSize = 11.5.sp)
+                                            else -> feedEntries.take(8).forEachIndexed { i, entry ->
+                                                if (i > 0) BoxviHairline()
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                        Text(entry.title, color = c.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        if (entry.createdAt.isNotBlank()) {
+                                                            Text(entry.createdAt.take(10), color = c.textMuted, fontSize = 10.5.sp)
+                                                        }
+                                                    }
+                                                    if (entry.status.isNotBlank()) {
+                                                        TrailingPill(entry.status, positive = entry.status.equals("added", true) || entry.status.equals("downloaded", true))
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1933,23 +2187,329 @@ private fun RssTagsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                     }
                 }
             }
+
+            1 -> {
+                if (ui.tags.isEmpty()) {
+                    item {
+                        BoxviCard(radius = 22.dp) {
+                            Text("No tags created yet. Add tags from any item's Details → Info tab.", color = c.textMuted, fontSize = 12.5.sp, modifier = Modifier.padding(16.dp))
+                        }
+                    }
+                } else {
+                    item {
+                        BoxviCard(radius = 22.dp) {
+                            Column {
+                                ui.tags.forEachIndexed { idx, tag ->
+                                    if (idx > 0) BoxviHairline()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(tag.name, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${tag.count} items · ${formatBytes(tag.totalBytes)}", color = c.textMuted, fontSize = 11.5.sp)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.surfaceHigh)
+                                                    .border(0.75.dp, c.borderStrong, CircleShape)
+                                                    .boxviPressClickable { renamingTag = tag },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, "Rename tag", tint = c.text, modifier = Modifier.size(16.dp))
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.dangerBg)
+                                                    .boxviPressClickable { vm.deleteTag(tag.id) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, "Delete tag", tint = c.danger, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                item {
+                    ConnectedButtonBar(
+                        items = listOf(
+                            ConnectedActionItem("WebDAV", active = toolsSubTab == 0, onClick = { toolsSubTab = 0 }),
+                            ConnectedActionItem("Sites", active = toolsSubTab == 1, onClick = { toolsSubTab = 1 }),
+                            ConnectedActionItem("Usenet", active = toolsSubTab == 2, onClick = { toolsSubTab = 2 }),
+                            ConnectedActionItem("Inspect", active = toolsSubTab == 3, onClick = { toolsSubTab = 3 })
+                        )
+                    )
+                }
+
+                when (toolsSubTab) {
+                    0 -> {
+                        item {
+                            BoxviCard(radius = 22.dp) {
+                                Column {
+                                    BoxviSettingsRow(
+                                        icon = Icons.Rounded.FolderCopy,
+                                        iconTint = c.accentCyan,
+                                        title = "WebDAV Endpoint",
+                                        subtitle = "https://webdav.torbox.app",
+                                        trailing = {
+                                            BoxviCopyPill(label = "Copy") {
+                                                copyToClipboard(ctx, "TorBox WebDAV", "https://webdav.torbox.app")
+                                                vm.showCopyToast("WebDAV URL copied")
+                                            }
+                                        }
+                                    )
+                                    BoxviHairline()
+                                    BoxviSettingsRow(
+                                        icon = Icons.Rounded.FolderOpen,
+                                        iconTint = c.primary,
+                                        title = "WebDAV Explorer Folder View",
+                                        subtitle = "Group items into clean folders",
+                                        trailing = {
+                                            Switch(checked = tb.webdavUseFolderView, onCheckedChange = {
+                                                vm.updateTorBoxSetting(buildBoolSettingPatch("webdav_use_folder_view", it))
+                                            })
+                                        }
+                                    )
+                                    BoxviHairline()
+                                    BoxviSettingsRow(
+                                        icon = Icons.AutoMirrored.Rounded.ViewList,
+                                        iconTint = c.accentAmber,
+                                        title = "WebDAV Flatten Files",
+                                        subtitle = "Show all files at top level",
+                                        trailing = {
+                                            Switch(checked = tb.webdavFlatten, onCheckedChange = {
+                                                vm.updateTorBoxSetting(buildBoolSettingPatch("webdav_flatten", it))
+                                            })
+                                        }
+                                    )
+                                    BoxviHairline()
+                                    BoxviSettingsRow(
+                                        icon = Icons.Rounded.Storage,
+                                        iconTint = c.accentGreen,
+                                        title = "WebDAV Local Files",
+                                        subtitle = "Include local cached mounts",
+                                        trailing = {
+                                            Switch(checked = tb.webdavUseLocalFiles, onCheckedChange = {
+                                                vm.updateTorBoxSetting(buildBoolSettingPatch("webdav_use_local_files", it))
+                                            })
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        item {
+                            BoxviSearchBar(
+                                value = hosterQuery,
+                                onValueChange = { hosterQuery = it },
+                                placeholder = "Search supported sites (1Fichier, Gofile…)"
+                            )
+                        }
+                        val filtered = ui.hosters.filter {
+                            hosterQuery.isBlank() || it.name.contains(hosterQuery, true) || it.domains.any { d -> d.contains(hosterQuery, true) }
+                        }
+                        item {
+                            BoxviCard(radius = 22.dp) {
+                                Column {
+                                    if (filtered.isEmpty()) {
+                                        Text("No matching hosters found.", color = c.textMuted, fontSize = 12.5.sp, modifier = Modifier.padding(16.dp))
+                                    } else {
+                                        filtered.take(60).forEachIndexed { idx, h ->
+                                            if (idx > 0) BoxviHairline()
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(h.name, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                                    Text(h.domains.take(2).joinToString(", "), color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                TrailingPill(if (h.status) "Online" else "Offline", positive = h.status, danger = !h.status)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        val u = ui.usenetProvider
+                        val nntpPass = u?.password
+                        item {
+                            BoxviCard(radius = 22.dp, ambientGlow = c.accentCyan) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    Text("TorBox Pro NNTP Server", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    KeyValRow("Server", "${u?.host ?: "news.torbox.app"}:${u?.port ?: 563}", c.text)
+                                    KeyValRow("Connections", (u?.maxConnections ?: 30).toString(), c.text)
+                                    KeyValRow("Username", u?.username ?: "Requires Pro plan", c.text)
+                                    if (!nntpPass.isNullOrBlank()) {
+                                        KeyValRow("Password", nntpPass, c.accentCyan)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    ConnectedButtonBar(
+                                        items = listOf(
+                                            ConnectedActionItem("Copy Host", icon = Icons.Rounded.ContentCopy) {
+                                                copyToClipboard(ctx, "NNTP Host", "${u?.host ?: "news.torbox.app"}:${u?.port ?: 563}")
+                                                vm.showCopyToast("NNTP server copied")
+                                            },
+                                            ConnectedActionItem("Reset Password", active = true) { vm.resetUsenetPassword() }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        item {
+                            BoxviCard(radius = 22.dp, ambientGlow = c.primary) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Magnet & Hash Inspector", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(
+                                        text = "Paste a magnet link, 40-char infohash, NZB, or direct link to extract metadata or add directly to TorBox.",
+                                        color = c.textMuted,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                    SlimInputBox(
+                                        value = inspectorInput,
+                                        onValueChange = { inspectorInput = it },
+                                        placeholder = "magnet:?xt=urn:btih:… or infohash",
+                                        mono = true
+                                    )
+                                    if (parsedItems.isNotEmpty()) {
+                                        val first = parsedItems.first()
+                                        val hash = first.cacheHash
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(c.surfaceHigh)
+                                                .border(0.8.dp, c.borderStrong, RoundedCornerShape(14.dp))
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text(first.displayName, color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                Spacer(Modifier.width(8.dp))
+                                                BoxviBadge(
+                                                    when (first.kind) {
+                                                        ItemKind.USENET -> "Usenet"
+                                                        ItemKind.WEBDL -> "Web"
+                                                        else -> "Torrent"
+                                                    },
+                                                    c.accentCyan
+                                                )
+                                            }
+                                            if (!hash.isNullOrBlank()) {
+                                                Text("Hash: $hash", color = c.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        ConnectedButtonBar(
+                                            items = buildList {
+                                                if (!hash.isNullOrBlank()) {
+                                                    add(
+                                                        ConnectedActionItem("Copy Hash", icon = Icons.Rounded.ContentCopy) {
+                                                            copyToClipboard(ctx, "InfoHash", hash)
+                                                            vm.showCopyToast("Hash copied")
+                                                        }
+                                                    )
+                                                    add(
+                                                        ConnectedActionItem("Copy Magnet", icon = Icons.Rounded.Link) {
+                                                            copyToClipboard(ctx, "Magnet URI", "magnet:?xt=urn:btih:$hash")
+                                                            vm.showCopyToast("Magnet URI copied")
+                                                        }
+                                                    )
+                                                }
+                                                add(
+                                                    ConnectedActionItem("Add to TorBox", icon = Icons.Rounded.Add, active = true) {
+                                                        vm.addMagnetOrLink(
+                                                            input = first,
+                                                            customName = null,
+                                                            password = null,
+                                                            seed = 1,
+                                                            allowZip = true,
+                                                            asQueued = false,
+                                                            onlyIfCached = false
+                                                        )
+                                                        inspectorInput = ""
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                readClipboardText(ctx)?.let {
+                                                    inspectorInput = it
+                                                    vm.showToast("Pasted from clipboard")
+                                                } ?: vm.showToast("Clipboard is empty")
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(42.dp),
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = c.surfaceHigh, contentColor = c.text)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Paste Link or InfoHash", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            BoxviCard(radius = 22.dp) {
+                                BoxviSettingsRow(
+                                    icon = Icons.Rounded.Hub,
+                                    iconTint = c.accentPurple,
+                                    title = "TorBox MCP Server",
+                                    subtitle = "https://api.torbox.app/mcp",
+                                    trailing = {
+                                        BoxviCopyPill(label = "Copy") {
+                                            copyToClipboard(ctx, "TorBox MCP", "https://api.torbox.app/mcp")
+                                            vm.showCopyToast("MCP endpoint copied")
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    // Live RSS Filter Tester & Add Sheet (exact match of demo openRssTester lines 3610-3630!)
+    // Live RSS Filter Tester & Add Sheet
     if (showAddRss) {
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("") }
-        var kindIdx by remember { mutableIntStateOf(0) } // 0 = Torrent, 1 = Usenet, 2 = Web
+        var kindIdx by remember { mutableIntStateOf(0) }
         var includeWords by remember { mutableStateOf("2160p, WEB-DL") }
         var excludeWords by remember { mutableStateOf("CAM, TS") }
 
         val sampleReleases = remember {
             listOf(
-                "The.Hunger.Games.2026.2160p.WEB-DL-TT",
-                "Dune.Messiah.2026.2160p.TS",
-                "Andor.S02E05.2160p.WEB-DL",
-                "Movie.2026.1080p.HDCAM"
+                "Big.Buck.Bunny.2026.2160p.WEB-DL-OPEN",
+                "Sintel.Remaster.2026.2160p.TS",
+                "Tears.of.Steel.S01E02.2160p.WEB-DL",
+                "Cosmos.Laundromat.1080p.HDCAM"
             )
         }
         val incList = remember(includeWords) {
@@ -1961,10 +2521,7 @@ private fun RssTagsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 
         ModalBottomSheet(onDismissRequest = { showAddRss = false }, containerColor = c.surface) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .padding(bottom = 28.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("New RSS Feed & Live Filter Test", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
@@ -1989,29 +2546,13 @@ private fun RssTagsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (matches) c.accentGreen.copy(alpha = 0.14f) else c.surfaceHigh)
-                                .border(
-                                    width = 0.75.dp,
-                                    color = if (matches) c.accentGreen.copy(alpha = 0.34f) else c.border,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                                .border(0.75.dp, if (matches) c.accentGreen.copy(alpha = 0.34f) else c.border, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = if (matches) Icons.Rounded.Check else Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = if (matches) c.accentGreen else c.textMuted,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = sample,
-                                color = if (matches) c.accentGreen else c.textMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (matches) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Icon(if (matches) Icons.Rounded.Check else Icons.Rounded.Close, null, tint = if (matches) c.accentGreen else c.textMuted, modifier = Modifier.size(15.dp))
+                            Text(sample, color = if (matches) c.accentGreen else c.textMuted, fontSize = 11.5.sp, fontWeight = if (matches) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -2033,259 +2574,357 @@ private fun RssTagsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
-                ) {
-                    Text("Save Feed", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
-                }
+                ) { Text("Save Feed", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold) }
             }
         }
     }
-}
 
-private fun stripLeakySecretsFromAddonUrl(rawUrl: String): String {
-    val trimmed = rawUrl.trim()
-    val noQuery = trimmed.substringBefore('?').substringBefore('#')
-    val schemeEnd = noQuery.indexOf("://")
-    if (schemeEnd < 0) return trimmed
-    val hostStart = schemeEnd + 3
-    val firstSlash = noQuery.indexOf('/', hostStart)
-    val origin = if (firstSlash < 0) noQuery else noQuery.substring(0, firstSlash)
-    return "$origin/manifest.json"
+    // Edit Existing RSS Feed Sheet
+    editingFeed?.let { feed ->
+        var editName by remember(feed.id) { mutableStateOf(feed.name) }
+        var editDoRx by remember(feed.id) { mutableStateOf(feed.doRegex.orEmpty()) }
+        var editDontRx by remember(feed.id) { mutableStateOf(feed.dontRegex.orEmpty()) }
+        var editInterval by remember(feed.id) { mutableStateOf(feed.scanInterval.coerceAtLeast(10).toString()) }
+        var editKindIdx by remember(feed.id) {
+            mutableIntStateOf(
+                when (feed.kind) {
+                    ItemKind.USENET -> 1
+                    ItemKind.WEBDL -> 2
+                    else -> 0
+                }
+            )
+        }
+        ModalBottomSheet(onDismissRequest = { editingFeed = null }, containerColor = c.surface) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Edit RSS Feed", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                SlimInputBox(value = editName, onValueChange = { editName = it }, placeholder = "Feed name")
+                ConnectedButtonBar(
+                    items = listOf("Torrent", "Usenet", "Web").mapIndexed { i, label ->
+                        ConnectedActionItem(label, active = editKindIdx == i, onClick = { editKindIdx = i })
+                    }
+                )
+                SlimInputBox(value = editDoRx, onValueChange = { editDoRx = it }, placeholder = "Include regex (optional)", mono = true)
+                SlimInputBox(value = editDontRx, onValueChange = { editDontRx = it }, placeholder = "Exclude regex (optional)", mono = true)
+                SlimInputBox(value = editInterval, onValueChange = { editInterval = it.filter { ch -> ch.isDigit() } }, placeholder = "Scan interval in minutes (e.g. 60)", mono = true)
+                Button(
+                    onClick = {
+                        val kind = when (editKindIdx) {
+                            1 -> ItemKind.USENET
+                            2 -> ItemKind.WEBDL
+                            else -> ItemKind.TORRENT
+                        }
+                        vm.modifyRssFeed(
+                            rssFeedId = feed.id,
+                            name = editName.trim().ifBlank { null },
+                            doRegex = editDoRx.trim().ifBlank { null },
+                            dontRegex = editDontRx.trim().ifBlank { null },
+                            scanInterval = editInterval.toIntOrNull()?.coerceIn(10, 1440),
+                            kind = kind
+                        )
+                        editingFeed = null
+                    },
+                    enabled = editName.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
+                ) { Text("Update Feed", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold) }
+            }
+        }
+    }
+
+    // Rename Tag Dialog
+    renamingTag?.let { tag ->
+        var newTagName by remember(tag.id) { mutableStateOf(tag.name) }
+        AlertDialog(
+            onDismissRequest = { renamingTag = null },
+            containerColor = c.surface,
+            title = { Text("Rename Tag", color = c.text, fontWeight = FontWeight.Bold) },
+            text = {
+                SlimInputBox(
+                    value = newTagName,
+                    onValueChange = { newTagName = it },
+                    placeholder = "New tag name"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = newTagName.trim()
+                        if (cleaned.isNotEmpty() && cleaned != tag.name) {
+                            vm.renameTag(tag.id, cleaned)
+                        }
+                        renamingTag = null
+                    }
+                ) { Text("Save", color = c.primary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingTag = null }) { Text("Cancel", color = c.textMuted) }
+            }
+        )
+    }
 }
 
 // =============================================================================
-// 10. WATCH ADDONS & SOURCES (Exact Approved Security Order + Empty by Default!)
-//   1. "Your API Key Stays Private"
-//   2. RED "Important Warning"
-//   3. "Add Addon or Indexer" (right below RED warning + "Remove Key & Review" recovery!)
-//   4. "Cinemeta Catalog" (metadata only)
-//   5. "Your Added Sources" (100% empty on fresh install!)
+// 10. WATCH ADDONS & TRACKING HUB (Merged Addons + Tracking)
 // =============================================================================
 @Composable
-private fun WatchSourcesSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
+private fun WatchHubSubPage(ui: BoxviUiState, vm: BoxviViewModel, initialTab: Int = 0) {
     val c = LocalBoxviColors.current
+    val ctx = LocalContext.current
+    var tabIdx by remember(initialTab) { mutableIntStateOf(initialTab) }
     var addonUrlInput by remember { mutableStateOf("") }
     var leakWarning by remember { mutableStateOf<String?>(null) }
     var leakBlocked by remember { mutableStateOf(false) }
     var pendingTrustAddon by remember { mutableStateOf<Pair<String, String>?>(null) }
 
+    val trackers = remember {
+        listOf(
+            Triple("trakt", "Trakt", "Sync watched movies & TV episodes"),
+            Triple("anilist", "AniList", "Sync anime progress automatically"),
+            Triple("mal", "MyAnimeList", "Track your anime list on TorBox"),
+            Triple("simkl", "Simkl", "Track movies, TV shows & anime")
+        )
+    }
+
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        // 1. Your API Key Stays Private
         item {
-            BoxviCard(
-                radius = 20.dp,
-                bgColor = c.accentGreen.copy(alpha = 0.14f),
-                borderColor = c.accentGreen.copy(alpha = 0.34f)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Icon(Icons.Rounded.VerifiedUser, null, tint = c.accentGreen, modifier = Modifier.size(18.dp))
-                        Text("Your API Key Stays Private", color = c.accentGreen, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text(
-                        text = "Your TorBox API key stays on your device and is never shared with third-party addons.",
-                        color = c.text,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-            }
+            MorphingSegmentedBar(
+                options = listOf("Addons (${ui.prefs.userWatchAddons.size})", "Tracking"),
+                selectedIndex = tabIdx,
+                onSelect = { tabIdx = it }
+            )
         }
 
-        // 2. RED Important Warning
-        item {
-            BoxviCard(
-                radius = 20.dp,
-                bgColor = c.dangerBg,
-                borderColor = c.danger.copy(alpha = 0.45f)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Icon(Icons.Rounded.GppBad, null, tint = c.danger, modifier = Modifier.size(18.dp))
-                        Text("Important Warning", color = c.danger, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text(
-                        text = "Third-party addons are not affiliated with Boxvi and none come pre-installed. Never paste URLs that already contain your API key.",
-                        color = c.text,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-            }
-        }
-
-        // 3. Add Addon or Indexer (right below RED warning!)
-        item {
-            BoxviCard(radius = 22.dp) {
-                Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Add Addon or Indexer", color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+        if (tabIdx == 0) {
+            // 1. Your API Key Stays Private
+            item {
+                BoxviCard(
+                    radius = 20.dp,
+                    bgColor = c.accentGreen.copy(alpha = 0.14f),
+                    borderColor = c.accentGreen.copy(alpha = 0.34f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(Icons.Rounded.VerifiedUser, null, tint = c.accentGreen, modifier = Modifier.size(18.dp))
+                            Text("Your API Key Stays Private", color = c.accentGreen, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                         Text(
-                            text = "Supports Stremio & Nuvio manifest.json (Catalog, Meta & Stream) and stremio:// links.",
-                            color = c.textMuted,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp
+                            text = "Your TorBox API key stays on your device and is never shared with third-party addons.",
+                            color = c.text,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
                         )
                     }
-                    SlimInputBox(
-                        value = addonUrlInput,
-                        onValueChange = { addonUrlInput = it; leakWarning = null; leakBlocked = false },
-                        placeholder = "https://.../manifest.json or stremio://...",
-                        mono = true
-                    )
-                    if (!leakWarning.isNullOrBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(c.dangerBg)
-                                .border(1.dp, c.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                }
+            }
+
+            // 2. RED Important Warning
+            item {
+                BoxviCard(
+                    radius = 20.dp,
+                    bgColor = c.dangerBg,
+                    borderColor = c.danger.copy(alpha = 0.45f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(Icons.Rounded.GppBad, null, tint = c.danger, modifier = Modifier.size(18.dp))
+                            Text("Important Warning", color = c.danger, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text(
+                            text = "Third-party addons are not affiliated with Boxvi and none come pre-installed. Never paste URLs that already contain your API key.",
+                            color = c.text,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+
+            // 3. Add Addon or Indexer
+            item {
+                BoxviCard(radius = 22.dp) {
+                    Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Add Addon or Indexer", color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
                             Text(
-                                text = if (leakBlocked) "API Key Detected — Blocked" else "Invalid Addon URL",
-                                color = c.danger,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                text = "Supports Stremio & Nuvio manifest.json (Catalog, Meta & Stream) and stremio:// links.",
+                                color = c.textMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
                             )
-                            Text(leakWarning!!, color = c.text, fontSize = 12.sp, lineHeight = 16.sp)
-                            if (leakBlocked) {
-                                Button(
-                                    onClick = {
-                                        val cleaned = stripLeakySecretsFromAddonUrl(addonUrlInput)
-                                        addonUrlInput = cleaned
-                                        val recheck = vm.inspectWatchAddonUrl(cleaned)
-                                        if (recheck.ok) {
-                                            leakWarning = null
-                                            leakBlocked = false
-                                            pendingTrustAddon = recheck.normalizedUrl to (recheck.addonName ?: "Custom Addon")
-                                            vm.showToast("API key removed — review clean URL")
-                                        } else {
-                                            leakWarning = recheck.reason
-                                            leakBlocked = recheck.blockedForKeyLeak
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(38.dp),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.danger, contentColor = Color.White),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                        }
+                        SlimInputBox(
+                            value = addonUrlInput,
+                            onValueChange = { addonUrlInput = it; leakWarning = null; leakBlocked = false },
+                            placeholder = "https://.../manifest.json or stremio://...",
+                            mono = true
+                        )
+                        if (!leakWarning.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.dangerBg)
+                                    .border(1.dp, c.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (leakBlocked) "API Key Detected — Blocked" else "Invalid Addon URL",
+                                    color = c.danger,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(leakWarning!!, color = c.text, fontSize = 12.sp, lineHeight = 16.sp)
+                                if (leakBlocked) {
+                                    Button(
+                                        onClick = {
+                                            val cleaned = stripAddonUrlSecrets(addonUrlInput)
+                                            addonUrlInput = cleaned
+                                            val recheck = vm.inspectWatchAddonUrl(cleaned)
+                                            if (recheck.ok) {
+                                                leakWarning = null
+                                                leakBlocked = false
+                                                pendingTrustAddon = recheck.normalizedUrl to (recheck.addonName ?: "Custom Addon")
+                                                vm.showToast("API key removed — review clean URL")
+                                            } else {
+                                                leakWarning = recheck.reason
+                                                leakBlocked = recheck.blockedForKeyLeak
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(38.dp),
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = c.danger, contentColor = Color.White),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                                    ) { Text("Remove Key & Review", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                val check = vm.inspectWatchAddonUrl(addonUrlInput)
+                                if (!check.ok) {
+                                    leakWarning = check.reason
+                                    leakBlocked = check.blockedForKeyLeak
+                                } else {
+                                    leakWarning = null
+                                    leakBlocked = false
+                                    pendingTrustAddon = check.normalizedUrl to (check.addonName ?: "Custom Addon")
+                                }
+                            },
+                            enabled = addonUrlInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
+                        ) { Text("Verify & Add Source", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold) }
+                    }
+                }
+            }
+
+            // 4. Cinemeta Catalog
+            item {
+                BoxviCard(radius = 22.dp) {
+                    BoxviSettingsRow(
+                        icon = Icons.Rounded.MovieFilter,
+                        iconTint = c.accentCyan,
+                        title = "Cinemeta Catalog",
+                        subtitle = "Built-in English fallback · User Meta/Catalog addons take priority",
+                        trailing = { Switch(checked = ui.prefs.cinemetaEnabled, onCheckedChange = { vm.setCinemetaEnabled(it) }) }
+                    )
+                }
+            }
+
+            // 5. Your Added Sources
+            item { SectionLabel("Your Added Sources (${ui.prefs.userWatchAddons.size})", accentColor = c.primary) }
+            if (ui.prefs.userWatchAddons.isEmpty()) {
+                item {
+                    BoxviCard(radius = 22.dp) {
+                        Text(
+                            text = "No third-party addons installed yet.",
+                            color = c.textMuted,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                item {
+                    BoxviCard(radius = 22.dp) {
+                        Column {
+                            ui.prefs.userWatchAddons.forEachIndexed { idx, addon ->
+                                if (idx > 0) BoxviHairline()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Remove Key & Review", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(addon.name, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(addon.manifestUrl, color = c.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (addon.supportsCatalog || addon.supportsMeta || addon.supportsStream) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                if (addon.supportsCatalog) BoxviBadge("Catalog", c.accentCyan)
+                                                if (addon.supportsMeta) BoxviBadge("Meta", c.accentPurple)
+                                                if (addon.supportsStream) BoxviBadge("Stream", c.accentGreen)
+                                            }
+                                        }
+                                    }
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(c.surfaceHigh)
+                                                .border(0.75.dp, c.borderStrong, CircleShape)
+                                                .boxviPressClickable { vm.moveWatchAddonUp(addon.id) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.ArrowUpward, "Move higher priority", tint = c.text, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    Switch(checked = addon.enabled, onCheckedChange = { vm.toggleWatchAddon(addon.id, it) })
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(c.dangerBg)
+                                            .boxviPressClickable { vm.removeWatchAddon(addon.id) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, "Remove", tint = c.danger, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
                     }
-                    Button(
-                        onClick = {
-                            val check = vm.inspectWatchAddonUrl(addonUrlInput)
-                            if (!check.ok) {
-                                leakWarning = check.reason
-                                leakBlocked = check.blockedForKeyLeak
-                            } else {
-                                leakWarning = null
-                                leakBlocked = false
-                                pendingTrustAddon = check.normalizedUrl to (check.addonName ?: "Custom Addon")
-                            }
-                        },
-                        enabled = addonUrlInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = c.pillActive, contentColor = c.onPillActive)
-                    ) { Text("Verify & Add Source", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold) }
-                }
-            }
-        }
-
-        // 4. Cinemeta Catalog (Optional English fallback)
-        item {
-            BoxviCard(radius = 22.dp) {
-                BoxviSettingsRow(
-                    icon = Icons.Rounded.MovieFilter,
-                    iconTint = c.accentCyan,
-                    title = "Cinemeta Catalog",
-                    subtitle = "Built-in English fallback · User Meta/Catalog addons take priority",
-                    trailing = { Switch(checked = ui.prefs.cinemetaEnabled, onCheckedChange = { vm.setCinemetaEnabled(it) }) }
-                )
-            }
-        }
-
-        // 5. Your Added Sources (100% empty on fresh install!)
-        item { SectionLabel("Your Added Sources (${ui.prefs.userWatchAddons.size})", accentColor = c.primary) }
-        if (ui.prefs.userWatchAddons.isEmpty()) {
-            item {
-                BoxviCard(radius = 22.dp) {
-                    Text(
-                        text = "No third-party addons installed yet.",
-                        color = c.textMuted,
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(18.dp)
-                    )
                 }
             }
         } else {
             item {
                 BoxviCard(radius = 22.dp) {
                     Column {
-                        ui.prefs.userWatchAddons.forEachIndexed { idx, addon ->
+                        trackers.forEachIndexed { idx, (key, label, sub) ->
                             if (idx > 0) BoxviHairline()
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = addon.name,
-                                        color = c.text,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = addon.manifestUrl,
-                                        color = c.textMuted,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (addon.supportsCatalog || addon.supportsMeta || addon.supportsStream) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            if (addon.supportsCatalog) BoxviBadge("Catalog", c.accentCyan)
-                                            if (addon.supportsMeta) BoxviBadge("Meta", c.accentPurple)
-                                            if (addon.supportsStream) BoxviBadge("Stream", c.accentGreen)
-                                        }
-                                    }
+                            val st = ui.oauthTrackers.firstOrNull { it.provider.equals(key, ignoreCase = true) }
+                            val connected = st?.connected == true
+                            val uname = st?.username
+                            BoxviSettingsRow(
+                                icon = Icons.Rounded.BookmarkAdded,
+                                iconTint = if (connected) c.accentGreen else c.accentAmber,
+                                title = label,
+                                subtitle = if (connected) "Connected${uname?.let { " as $it" } ?: ""}" else sub,
+                                trailing = {
+                                    TrailingPill(if (connected) "Linked" else "Connect", positive = connected)
+                                },
+                                onClick = {
+                                    if (connected) vm.disconnectTracker(key)
+                                    else openCustomTab(ctx, "https://torbox.app/settings?section=integrations")
                                 }
-                                if (idx > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(c.surfaceHigh)
-                                            .border(0.75.dp, c.borderStrong, CircleShape)
-                                            .boxviPressClickable { vm.moveWatchAddonUp(addon.id) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.ArrowUpward, "Move higher priority", tint = c.text, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                Switch(checked = addon.enabled, onCheckedChange = { vm.toggleWatchAddon(addon.id, it) })
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(c.dangerBg)
-                                        .boxviPressClickable { vm.removeWatchAddon(addon.id) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, "Remove", tint = c.danger, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                            )
                         }
                     }
                 }
@@ -2294,7 +2933,6 @@ private fun WatchSourcesSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
         item { Spacer(Modifier.navigationBarsPadding().height(8.dp)) }
     }
 
-    // Mandatory Third-Party Trust Confirmation Dialog
     pendingTrustAddon?.let { (normUrl, hostName) ->
         AlertDialog(
             onDismissRequest = { pendingTrustAddon = null },
@@ -2323,278 +2961,7 @@ private fun WatchSourcesSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 11. WATCH TRACKING (Trakt, AniList, MyAnimeList, Simkl — Guided OAuth)
-// =============================================================================
-@Composable
-private fun WatchTrackingSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
-    val c = LocalBoxviColors.current
-    val ctx = LocalContext.current
-    val trackers = listOf(
-        Triple("trakt", "Trakt", "Sync watched movies & TV episodes"),
-        Triple("anilist", "AniList", "Sync anime progress automatically"),
-        Triple("mal", "MyAnimeList", "Track your anime list on TorBox"),
-        Triple("simkl", "Simkl", "Track movies, TV shows & anime")
-    )
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            BoxviCard(radius = 22.dp) {
-                Column {
-                    trackers.forEachIndexed { idx, (key, label, sub) ->
-                        if (idx > 0) BoxviHairline()
-                        val st = ui.oauthTrackers.firstOrNull { it.provider.equals(key, ignoreCase = true) }
-                        val connected = st?.connected == true
-                        val uname = st?.username
-                        BoxviSettingsRow(
-                            icon = Icons.Rounded.BookmarkAdded,
-                            iconTint = if (connected) c.accentGreen else c.accentAmber,
-                            title = label,
-                            subtitle = if (connected) "Connected${uname?.let { " as $it" } ?: ""}" else sub,
-                            trailing = {
-                                if (connected) {
-                                    TrailingPill("Linked", positive = true)
-                                } else {
-                                    TrailingPill("Connect")
-                                }
-                            },
-                            onClick = {
-                                if (connected) vm.disconnectTracker(key)
-                                else openCustomTab(ctx, "https://torbox.app/settings?section=integrations")
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// =============================================================================
-// 12. ADVANCED TORBOX TOOLS (Sites · Usenet · WebDAV · Tools — Exact 4 Tabs!)
-// =============================================================================
-@Composable
-private fun AdvancedToolsSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
-    val c = LocalBoxviColors.current
-    val ctx = LocalContext.current
-    var tabIdx by remember { mutableIntStateOf(0) }
-    var hosterQuery by remember { mutableStateOf("") }
-    var inspectorInput by remember { mutableStateOf("") }
-    val parsedItems = remember(inspectorInput) {
-        if (inspectorInput.isBlank()) emptyList()
-        else runCatching { parseLinksInput(inspectorInput) }.getOrDefault(emptyList())
-    }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            ConnectedButtonBar(
-                items = listOf(
-                    ConnectedActionItem("Sites", active = tabIdx == 0, onClick = { tabIdx = 0 }),
-                    ConnectedActionItem("Usenet", active = tabIdx == 1, onClick = { tabIdx = 1 }),
-                    ConnectedActionItem("WebDAV", active = tabIdx == 2, onClick = { tabIdx = 2 }),
-                    ConnectedActionItem("Tools", active = tabIdx == 3, onClick = { tabIdx = 3 })
-                )
-            )
-        }
-        when (tabIdx) {
-            0 -> {
-                item {
-                    BoxviSearchBar(
-                        value = hosterQuery,
-                        onValueChange = { hosterQuery = it },
-                        placeholder = "Search supported sites (1Fichier, Gofile…)"
-                    )
-                }
-                val filtered = ui.hosters.filter {
-                    hosterQuery.isBlank() || it.name.contains(hosterQuery, true) || it.domains.any { d -> d.contains(hosterQuery, true) }
-                }
-                item {
-                    BoxviCard(radius = 22.dp) {
-                        Column {
-                            filtered.take(60).forEachIndexed { idx, h ->
-                                if (idx > 0) BoxviHairline()
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(h.name, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                                        Text(h.domains.take(2).joinToString(", "), color = c.textMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    TrailingPill(if (h.status) "Online" else "Offline", positive = h.status, danger = !h.status)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            1 -> {
-                val u = ui.usenetProvider
-                val nntpPass = u?.password
-                item {
-                    BoxviCard(radius = 22.dp, ambientGlow = c.accentCyan) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Text("TorBox Pro NNTP Server", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                            KeyValRow("Server", "${u?.host ?: "news.torbox.app"}:${u?.port ?: 563}", c.text)
-                            KeyValRow("Connections", (u?.maxConnections ?: 30).toString(), c.text)
-                            KeyValRow("Username", u?.username ?: "Requires Pro plan", c.text)
-                            if (!nntpPass.isNullOrBlank()) {
-                                KeyValRow("Password", nntpPass, c.accentCyan)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            ConnectedButtonBar(
-                                items = listOf(
-                                    ConnectedActionItem("Copy Host", icon = Icons.Rounded.ContentCopy) {
-                                        copyToClipboard(ctx, "NNTP Host", "${u?.host ?: "news.torbox.app"}:${u?.port ?: 563}")
-                                        vm.showCopyToast("NNTP server copied")
-                                    },
-                                    ConnectedActionItem("Reset Password", active = true) { vm.resetUsenetPassword() }
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-            2 -> {
-                val wdLocal = vm.getTorBoxSettingBool("webdav_use_local_files", false)
-                val wdFolder = vm.getTorBoxSettingBool("webdav_use_folder_view", true)
-                val wdFlat = vm.getTorBoxSettingBool("webdav_flatten", false)
-                item {
-                    BoxviCard(radius = 22.dp) {
-                        Column {
-                            BoxviSettingsRow(Icons.Rounded.FolderCopy, c.accentCyan, "WebDAV Endpoint", "https://webdav.torbox.app (tap to copy)") {
-                                copyToClipboard(ctx, "TorBox WebDAV", "https://webdav.torbox.app")
-                                vm.showCopyToast("WebDAV URL copied")
-                            }
-                            BoxviHairline()
-                            BoxviSettingsRow(Icons.Rounded.FolderOpen, c.primary, "WebDAV Folder View", "Group items into clean folders", trailing = {
-                                Switch(checked = wdFolder, onCheckedChange = { vm.updateTorBoxSetting("""{"webdav_use_folder_view":$it}""") })
-                            })
-                            BoxviHairline()
-                            BoxviSettingsRow(Icons.AutoMirrored.Rounded.ViewList, c.accentAmber, "WebDAV Flatten Files", "Show all files at top level", trailing = {
-                                Switch(checked = wdFlat, onCheckedChange = { vm.updateTorBoxSetting("""{"webdav_flatten":$it}""") })
-                            })
-                            BoxviHairline()
-                            BoxviSettingsRow(Icons.Rounded.Storage, c.accentGreen, "WebDAV Local Files", "Include local cached mounts", trailing = {
-                                Switch(checked = wdLocal, onCheckedChange = { vm.updateTorBoxSetting("""{"webdav_use_local_files":$it}""") })
-                            })
-                        }
-                    }
-                }
-            }
-            else -> {
-                // TAB 3: TOOLS (Magnet & Hash Inspector powered by Rust core + TorBox MCP Server)
-                item {
-                    BoxviCard(radius = 22.dp, ambientGlow = c.primary) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Magnet & Hash Inspector", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                            Text(
-                                text = "Paste a magnet link, 40-char infohash, NZB, or direct link to extract metadata or add directly to TorBox.",
-                                color = c.textMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp
-                            )
-                            SlimInputBox(
-                                value = inspectorInput,
-                                onValueChange = { inspectorInput = it },
-                                placeholder = "magnet:?xt=urn:btih:… or infohash",
-                                mono = true
-                            )
-                            if (parsedItems.isNotEmpty()) {
-                                val first = parsedItems.first()
-                                val hash = first.cacheHash
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(c.surfaceHigh)
-                                        .border(0.8.dp, c.borderStrong, RoundedCornerShape(14.dp))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(first.displayName, color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        Spacer(Modifier.width(8.dp))
-                                        BoxviBadge(
-                                            when (first.kind) {
-                                                ItemKind.USENET -> "Usenet"
-                                                ItemKind.WEBDL -> "Web"
-                                                else -> "Torrent"
-                                            },
-                                            c.accentCyan
-                                        )
-                                    }
-                                    if (!hash.isNullOrBlank()) {
-                                        Text("Hash: $hash", color = c.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                ConnectedButtonBar(
-                                    items = buildList {
-                                        if (!hash.isNullOrBlank()) {
-                                            add(
-                                                ConnectedActionItem("Copy Hash", icon = Icons.Rounded.ContentCopy) {
-                                                    copyToClipboard(ctx, "InfoHash", hash)
-                                                    vm.showCopyToast("Hash copied")
-                                                }
-                                            )
-                                            add(
-                                                ConnectedActionItem("Copy Magnet", icon = Icons.Rounded.Link) {
-                                                    copyToClipboard(ctx, "Magnet URI", "magnet:?xt=urn:btih:$hash")
-                                                    vm.showCopyToast("Magnet URI copied")
-                                                }
-                                            )
-                                        }
-                                        add(
-                                            ConnectedActionItem("Add to TorBox", icon = Icons.Rounded.Add, active = true) {
-                                                vm.addMagnetOrLink(
-                                                    input = first,
-                                                    customName = null,
-                                                    password = null,
-                                                    seed = 1,
-                                                    allowZip = true,
-                                                    asQueued = false,
-                                                    onlyIfCached = false
-                                                )
-                                                inspectorInput = ""
-                                            }
-                                        )
-                                    }
-                                )
-                            } else {
-                                Button(
-                                    onClick = {
-                                        readClipboardText(ctx)?.let {
-                                            inspectorInput = it
-                                            vm.showToast("Pasted from clipboard")
-                                        } ?: vm.showToast("Clipboard is empty")
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(42.dp),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.surfaceHigh, contentColor = c.text)
-                                ) {
-                                    Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Paste Link or InfoHash", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
-                item {
-                    BoxviCard(radius = 22.dp) {
-                        BoxviSettingsRow(Icons.Rounded.Hub, c.accentPurple, "TorBox MCP Server", "https://api.torbox.app/mcp (tap to copy)") {
-                            copyToClipboard(ctx, "TorBox MCP", "https://api.torbox.app/mcp")
-                            vm.showCopyToast("MCP endpoint copied")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// =============================================================================
-// 13. TORBOX SERVICE STATUS (Live resolved-filtered status + GlowingStatusDot!)
+// 11. TORBOX SERVICE STATUS
 // =============================================================================
 @Composable
 private fun ServiceStatusSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
@@ -2642,7 +3009,7 @@ private fun ServiceStatusSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
                     }
 
                     Button(
-                        onClick = { vm.openSubRoute(SubRoute.SettingsPage("status")) },
+                        onClick = { vm.refreshAll(bypassCache = true, showSpinner = false) },
                         modifier = Modifier.fillMaxWidth().height(44.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = c.surfaceHigh, contentColor = c.text)
@@ -2654,7 +3021,7 @@ private fun ServiceStatusSubPage(ui: BoxviUiState, vm: BoxviViewModel) {
 }
 
 // =============================================================================
-// 14. ABOUT BOXVI (1:1 Reference Sheet + Subpage with github.com/nytharrea/Boxvi)
+// 12. ABOUT BOXVI
 // =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2701,7 +3068,6 @@ private fun AboutBoxviContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Hero Card: App icon + Boxvi + description + tap-to-copy v1.0.0 + 3 pills
         item {
             BoxviCard(radius = 26.dp, ambientGlow = c.primary) {
                 Column(
@@ -2712,12 +3078,7 @@ private fun AboutBoxviContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     BoxviLogoMark(size = 64.dp)
-                    Text(
-                        text = "Boxvi",
-                        color = c.text,
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Text("Boxvi", color = c.text, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
                         text = "Free, open-source Android client for TorBox cloud downloads & streaming.",
                         color = c.textMuted,
@@ -2727,37 +3088,12 @@ private fun AboutBoxviContent(
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
 
-                    // Tap-to-copy version pill
                     val verLabel = BuildConfig.VERSION_NAME.removeSuffix("-debug")
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(c.surfaceHigh)
-                            .border(0.85.dp, c.borderStrong, CircleShape)
-                            .boxviPressClickable(pressedScale = 0.95f) {
-                                copyToClipboard(ctx, "Boxvi Version", "Boxvi v$verLabel (${ctx.packageName})")
-                                vm.showCopyToast("Version copied")
-                            }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Text(
-                            text = "v$verLabel",
-                            color = c.text,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy version",
-                            tint = c.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
+                    BoxviCopyPill(label = "v$verLabel", copiedLabel = "Version Copied") {
+                        copyToClipboard(ctx, "Boxvi Version", "Boxvi v$verLabel (${ctx.packageName})")
+                        vm.showCopyToast("Version copied")
                     }
 
-                    // 3 clean privacy/license chips
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2770,7 +3106,6 @@ private fun AboutBoxviContent(
             }
         }
 
-        // 2. BOXVI PROJECT
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel("BOXVI PROJECT", accentColor = c.primary)
@@ -2804,7 +3139,6 @@ private fun AboutBoxviContent(
             }
         }
 
-        // 3. BUILT FOR TORBOX
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel("BUILT FOR TORBOX", accentColor = c.primary)
@@ -2830,7 +3164,6 @@ private fun AboutBoxviContent(
             }
         }
 
-        // 4. Unofficial disclaimer footer
         item {
             Text(
                 text = "Unofficial community client — not affiliated with or endorsed by TorBox.",
@@ -2870,7 +3203,7 @@ private fun AboutPillChip(label: String, accent: Color) {
 
 @Composable
 private fun AboutExternalRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     iconTint: Color,
     title: String,
     subtitle: String,
@@ -2881,6 +3214,7 @@ private fun AboutExternalRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .boxviPressClickable(pressedScale = 0.985f, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2919,6 +3253,9 @@ private fun KeyValRow(label: String, value: String, valueColor: Color) {
     }
 }
 
+// =============================================================================
+// 13. UPDATE CHECK SHEET (GitHub flavor only — redirects to GitHub Releases)
+// =============================================================================
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UpdateCheckBottomSheet(
@@ -2980,7 +3317,6 @@ private fun UpdateCheckBottomSheet(
                 else -> "No newer GitHub release is available right now"
             }
 
-            // Header row with rounded-square tinted status icon
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -2996,48 +3332,25 @@ private fun UpdateCheckBottomSheet(
                     if (state.isChecking) {
                         BoxviExpressiveLoader(size = 22.dp)
                     } else {
-                        Icon(
-                            imageVector = headerIcon,
-                            contentDescription = null,
-                            tint = accentCol,
-                            modifier = Modifier.size(23.dp)
-                        )
+                        Icon(headerIcon, null, tint = accentCol, modifier = Modifier.size(23.dp))
                     }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = headerTitle,
-                        color = c.text,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = headerSub,
-                        color = c.textMuted,
-                        fontSize = 12.5.sp
-                    )
+                    Text(headerTitle, color = c.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(headerSub, color = c.textMuted, fontSize = 12.5.sp)
                 }
             }
 
-            // Status card
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = accentCol.copy(alpha = 0.08f),
                 border = BorderStroke(1.dp, accentCol.copy(alpha = 0.34f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when {
                         state.isChecking -> {
-                            Text(
-                                text = "Contacting GitHub Releases...",
-                                color = accentCol,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text("Contacting GitHub Releases...", color = accentCol, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                             Text(
                                 text = "Boxvi never downloads or installs APKs inside the app. If an update exists, you can open GitHub directly.",
                                 color = c.textMuted,
@@ -3046,34 +3359,13 @@ private fun UpdateCheckBottomSheet(
                             )
                         }
                         state.errorMessage != null -> {
-                            Text(
-                                text = "Could not verify latest release",
-                                color = c.danger,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = state.errorMessage ?: "Network error",
-                                color = c.textMuted,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp
-                            )
+                            Text("Could not verify latest release", color = c.danger, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                            Text(state.errorMessage ?: "Network error", color = c.textMuted, fontSize = 12.5.sp, lineHeight = 18.sp)
                         }
                         state.isUpdateAvailable -> {
-                            Text(
-                                text = "Boxvi ${state.tag.ifBlank { "v${state.latestVersion}" }} is ready",
-                                color = accentCol,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = c.surfaceHighest
-                                ) {
+                            Text("Boxvi ${state.tag.ifBlank { "v${state.latestVersion}" }} is ready", color = accentCol, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(shape = CircleShape, color = c.surfaceHighest) {
                                     Text(
                                         text = "v${state.currentVersion} → v${state.latestVersion}",
                                         color = c.text,
@@ -3084,12 +3376,7 @@ private fun UpdateCheckBottomSheet(
                                     )
                                 }
                                 if (state.publishedAt.isNotBlank()) {
-                                    Text(
-                                        text = state.publishedAt,
-                                        color = c.textMuted,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+                                    Text(state.publishedAt, color = c.textMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                             if (state.changelog.isNotBlank()) {
@@ -3104,25 +3391,10 @@ private fun UpdateCheckBottomSheet(
                             }
                         }
                         else -> {
-                            Text(
-                                text = "You're on the latest version",
-                                color = accentCol,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "No newer GitHub release is available right now.",
-                                color = c.textMuted,
-                                fontSize = 13.sp
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = c.surfaceHighest
-                                ) {
+                            Text("You're on the latest version", color = accentCol, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("No newer GitHub release is available right now.", color = c.textMuted, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(shape = CircleShape, color = c.surfaceHighest) {
                                     Text(
                                         text = "Installed v${state.currentVersion}",
                                         color = c.text,
@@ -3133,12 +3405,7 @@ private fun UpdateCheckBottomSheet(
                                     )
                                 }
                                 if (state.publishedAt.isNotBlank()) {
-                                    Text(
-                                        text = state.publishedAt,
-                                        color = c.textMuted,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+                                    Text(state.publishedAt, color = c.textMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -3146,11 +3413,7 @@ private fun UpdateCheckBottomSheet(
                 }
             }
 
-            // Two-button bottom action bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state.isUpdateAvailable) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -3159,6 +3422,7 @@ private fun UpdateCheckBottomSheet(
                         modifier = Modifier
                             .weight(0.42f)
                             .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .boxviPressClickable(pressedScale = 0.96f) { onDismiss() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -3171,6 +3435,7 @@ private fun UpdateCheckBottomSheet(
                         modifier = Modifier
                             .weight(0.58f)
                             .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .boxviPressClickable(pressedScale = 0.96f) {
                                 val target = state.releaseUrl.ifBlank { releasesFallbackUrl }
                                 openCustomTab(ctx, target)
@@ -3194,6 +3459,7 @@ private fun UpdateCheckBottomSheet(
                         modifier = Modifier
                             .weight(0.42f)
                             .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .boxviPressClickable(pressedScale = 0.96f) {
                                 openCustomTab(ctx, releasesFallbackUrl)
                             }
@@ -3208,6 +3474,7 @@ private fun UpdateCheckBottomSheet(
                         modifier = Modifier
                             .weight(0.58f)
                             .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .boxviPressClickable(enabled = !state.isChecking, pressedScale = 0.96f) {
                                 vm.checkForUpdates()
                             }

@@ -1,0 +1,10 @@
+[package]
+name = "boxvi-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boxvi-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to **Boxvi**!
 
-Boxvi is an independent, zero-telemetry, GNU **GPL-3.0-or-later** Android client for [TorBox](https://torbox.app), powered by a **Rust core (`boxvi-core` + UniFFI)** and a **Kotlin + Jetpack Compose Material 3 Expressive** interface.
+Boxvi is an independent, zero-telemetry, GNU **GPL-3.0-or-later** Android client for [TorBox](https://torbox.app), built on a **Rust-first 5-crate workspace** (`boxvi-domain`, `boxvi-storage`, `boxvi-net`, `boxvi-engine`, `boxvi-core` + UniFFI) with a thin **Kotlin + Jetpack Compose Material 3 Expressive** presentation layer.
 
 ---
 
@@ -10,11 +10,12 @@ Boxvi is an independent, zero-telemetry, GNU **GPL-3.0-or-later** Android client
 
 All contributions must respect Boxvi's engineering and privacy standards:
 
-1. **Zero Telemetry & Zero Proprietary SDKs:** No analytics, crash reporters, ad SDKs, Google Play Services, or Firebase.
-2. **Strict API-Key Isolation:** Authenticated TorBox requests must stay on the pinned, no-redirect TorBox client in `rust/boxvi-core`. Public catalog/addon requests and release checks must never receive TorBox credentials.
-3. **Minimal Permissions & Hardened Manifest:** `allowBackup="false"`, `fullBackupContent="false"`, `usesCleartextTraffic="false"`, and zero unapproved permissions. CI enforces an explicit manifest & permission allowlist on every build.
-4. **F-Droid Cleanliness:** GitHub release-check code must stay behind Cargo's `update-check` feature flag and Android's `BuildConfig.UPDATE_CHECK_ENABLED` so the `fdroid` flavor compiles with zero GitHub/update references.
-5. **100% English Codebase & Clean Conventional Commits:** All UI copy, comments, docs, and commit messages must use English and [Conventional Commits](https://www.conventionalcommits.org/). `scripts/release_version.py` automatically groups user-facing commits under dedicated icon-backed Release Notes headings:
+1. **Rust-First Core & Application Skeleton (Permanent Rule):** All business logic, TorBox API integration, HTTP/multipart downloading, local state/preferences/snapshots, telemetry, alert tracking, filtering/sorting/summaries, formatting, Markdown/M3U generation, and new features MUST be implemented in the `#![forbid(unsafe_code)]` Rust workspace crates (`boxvi-domain`, `boxvi-storage`, `boxvi-net`, `boxvi-engine`) and exposed cleanly through `boxvi-core`. Kotlin is strictly reserved for Jetpack Compose UI rendering and thin Android OS glue (`Activity`, `ForegroundService`, `JobScheduler`, Android Keystore, BiometricPrompt, Intents, Custom Tabs). Never commit generated UniFFI Kotlin bindings (`android/app/src/main/java/dev/boxvi/android/core/boxvi_core.kt`) — they are generated deterministically at build/CI time via `scripts/generate_bindings.py`.
+2. **Zero Telemetry & Zero Proprietary SDKs:** No analytics, crash reporters, ad SDKs, Google Play Services, or Firebase.
+3. **Strict API-Key Isolation:** Authenticated TorBox requests must stay on the pinned, no-redirect TorBox client in `rust/boxvi-net`. Public catalog/addon requests and release checks must never receive TorBox credentials.
+4. **Minimal Permissions & Hardened Manifest:** `allowBackup="false"`, `fullBackupContent="false"`, `usesCleartextTraffic="false"`, and zero unapproved permissions. CI enforces an explicit manifest & permission allowlist on every build.
+5. **F-Droid Cleanliness:** GitHub release-check code must stay behind Cargo's `update-check` feature flag and Android's `BuildConfig.UPDATE_CHECK_ENABLED` so the `fdroid` flavor compiles with zero GitHub/update references.
+6. **100% English Codebase & Clean Conventional Commits:** All UI copy, comments, docs, and commit messages must use English and [Conventional Commits](https://www.conventionalcommits.org/). `scripts/release_version.py` automatically groups user-facing commits under dedicated icon-backed Release Notes headings:
    - `feat(scope):` → **✨ New Features** *(minor bump)*
    - `theme(scope):` / `feat(theme):` / `ui(scope):` / `design(scope):` → **🎨 Themes & Design**
    - `perf(scope):` / `opt(scope):` → **⚡ Performance & Optimization**

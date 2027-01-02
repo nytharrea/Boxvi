@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +38,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,13 +58,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     ui: BoxviUiState,
-    vm: BoxviViewModel
+    vm: BoxviViewModel,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val c = LocalBoxviColors.current
     val isMono = c.id == "mono-dark" || c.id == "mono-light"
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
 
     var searchQuery by remember { mutableStateOf("") }
     var filterKey by remember { mutableStateOf("all") }
@@ -77,7 +79,6 @@ fun HomeScreen(
     var smartAddPrefill by remember { mutableStateOf("") }
     var showNotifSheet by remember { mutableStateOf(false) }
 
-    // Complete Home Overflow Menu states (1:1 with demo openLibraryMenu!)
     var menuItem by remember { mutableStateOf<LibraryItem?>(null) }
     var cloudTargetItem by remember { mutableStateOf<LibraryItem?>(null) }
     var tagsTargetItem by remember { mutableStateOf<LibraryItem?>(null) }
@@ -110,41 +111,17 @@ fun HomeScreen(
         prevScrollOffset = off
     }
 
+    val libSummary = remember(ui.library) { summarizeLibrary(ui.library) }
     val activeItems = remember(ui.library) { ui.library.filter { it.isActive } }
-    val rssCount = remember(ui.library) { ui.library.count { !it.rssFeedName.isNullOrBlank() } }
-    val airlockCount = remember(ui.library) { ui.library.count { it.airlocked } }
-
+    val rssCount = libSummary.rssCount
+    val airlockCount = libSummary.airlockCount
     val filteredItems = remember(ui.library, filterKey, searchQuery, sortKey, ui.prefs.cleanTitles) {
-        val q = searchQuery.trim().lowercase()
-        val base = ui.library.filter { item ->
-            val kindOk = when (filterKey) {
-                "torrent" -> item.kind == ItemKind.TORRENT
-                "usenet" -> item.kind == ItemKind.USENET
-                "web" -> item.kind == ItemKind.WEBDL
-                "rss" -> !item.rssFeedName.isNullOrBlank()
-                "airlock" -> item.airlocked
-                "queued" -> false
-                else -> true
-            }
-            val searchOk = q.isEmpty() ||
-                item.name.lowercase().contains(q) ||
-                item.cleanTitle.lowercase().contains(q) ||
-                item.tags.any { it.lowercase().contains(q) }
-            kindOk && searchOk
-        }
-        val activePart = base.filter { it.isActive }
-        val readyPart = when (sortKey) {
-            "largest" -> base.filter { !it.isActive }.sortedByDescending { it.sizeBytes }
-            "ratio" -> base.filter { !it.isActive }.sortedByDescending { it.ratio }
-            "expiring" -> base.filter { !it.isActive }.sortedBy { it.expiresAt ?: "9999" }
-            else -> base.filter { !it.isActive }.sortedByDescending { it.createdAt }
-        }
-        activePart + readyPart
+        filterAndSortLibrary(ui.library, filterKey, sortKey, searchQuery, ui.prefs.cleanTitles)
     }
 
-    val totalDownBps = remember(activeItems) { activeItems.sumOf { it.downloadSpeed } }
-    val totalUpBps = remember(ui.library) { ui.library.sumOf { it.uploadSpeed } }
-    val aiDisabled = vm.getTorBoxSettingBool("disable_ai", false)
+    val totalDownBps = libSummary.totalDownBps
+    val totalUpBps = libSummary.totalUpBps
+    val aiDisabled = ui.torboxSettings.disableAi
     val monthBytes = ui.userStats?.monthDownloadedBytes?.takeIf { it > 0 }
         ?: ui.profile?.totalBytesDownloaded ?: 0L
 
@@ -184,10 +161,10 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
+                                .clip(CircleShape)
                                 .boxviPressClickable {
                                     vm.openSubRoute(SubRoute.AiAssistant)
                                 }
-                                .clip(CircleShape)
                                 .background(c.surfaceHigh)
                                 .border(0.6.dp, c.border, CircleShape),
                             contentAlignment = Alignment.Center
@@ -198,8 +175,8 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .boxviPressClickable { showNotifSheet = true }
                             .clip(CircleShape)
+                            .boxviPressClickable { showNotifSheet = true }
                             .background(c.surfaceHigh)
                             .border(0.6.dp, c.border, CircleShape),
                         contentAlignment = Alignment.Center
@@ -447,8 +424,8 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .height(38.dp)
-                                    .boxviPressClickable(pressedScale = 0.95f) { filterKey = key }
                                     .clip(shape)
+                                    .boxviPressClickable(pressedScale = 0.95f) { filterKey = key }
                                     .background(bg)
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -547,8 +524,8 @@ fun HomeScreen(
                         }
                         Row(
                             modifier = Modifier
-                                .boxviPressClickable(pressedScale = 0.94f) { showSortSheet = true }
                                 .clip(CircleShape)
+                                .boxviPressClickable(pressedScale = 0.94f) { showSortSheet = true }
                                 .background(c.surfaceHigh)
                                 .border(0.6.dp, c.border, CircleShape)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -591,8 +568,8 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .height(32.dp)
-                                                .boxviPressClickable { vm.controlQueued(qItem.id, "start") }
                                                 .clip(CircleShape)
+                                                .boxviPressClickable { vm.controlQueued(qItem.id, "start") }
                                                 .background(c.accentAmber.copy(alpha = 0.20f))
                                                 .border(0.6.dp, c.accentAmber.copy(alpha = 0.36f), CircleShape)
                                                 .padding(horizontal = 12.dp),
@@ -605,8 +582,8 @@ fun HomeScreen(
                                         Box(
                                             modifier = Modifier
                                                 .size(32.dp)
-                                                .boxviPressClickable { vm.controlQueued(qItem.id, "delete") }
                                                 .clip(CircleShape)
+                                                .boxviPressClickable { vm.controlQueued(qItem.id, "delete") }
                                                 .background(c.surfaceHigh),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -622,22 +599,14 @@ fun HomeScreen(
                 // 7. Unified Active + Ready File Cards
                 if (filterKey != "queued") {
                     if (filteredItems.isEmpty()) {
-                        item(key = "empty") {
-                            BoxviCard {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(28.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (ui.isRefreshing && ui.library.isEmpty() && searchQuery.isBlank()) {
-                                        BoxviExpressiveLoader(size = 46.dp)
-                                        Text(
-                                            text = "Syncing your TorBox library…",
-                                            color = c.textMuted,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    } else {
+                        if (!(ui.isRefreshing && ui.library.isEmpty() && searchQuery.isBlank())) {
+                            item(key = "empty") {
+                                BoxviCard {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
                                         Icon(Icons.Rounded.CloudDone, null, tint = c.textMuted, modifier = Modifier.size(32.dp))
                                         Text(
                                             text = if (searchQuery.isNotBlank()) "No matching files" else "Your TorBox library is empty",
@@ -945,12 +914,12 @@ fun HomeScreen(
                             val on = target.tags.contains(tg)
                             Row(
                                 modifier = Modifier
+                                    .clip(CircleShape)
                                     .boxviPressClickable {
                                         val next = if (on) target.tags - tg else target.tags + tg
                                         vm.updateItemTags(target, next)
                                         tagsTargetItem = target.copy(tags = next)
                                     }
-                                    .clip(CircleShape)
                                     .background(if (on) c.primary.copy(alpha = 0.24f) else c.surfaceHigh)
                                     .border(0.8.dp, if (on) c.primary.copy(alpha = 0.5f) else c.border, CircleShape)
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -969,13 +938,13 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .height(42.dp)
+                            .clip(CircleShape)
                             .boxviPressClickable(enabled = customTag.isNotBlank()) {
                                 val next = (target.tags + customTag.trim()).distinct()
                                 vm.updateItemTags(target, next)
                                 tagsTargetItem = target.copy(tags = next)
                                 customTag = ""
                             }
-                            .clip(CircleShape)
                             .background(c.pillActive)
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center
@@ -1307,8 +1276,8 @@ private fun HomeReadyCard(
                         Row(
                             modifier = Modifier
                                 .height(32.dp)
-                                .boxviPressClickable(pressedScale = 0.94f) { onPlay() }
                                 .clip(CircleShape)
+                                .boxviPressClickable(pressedScale = 0.94f) { onPlay() }
                                 .background(c.primaryContainer)
                                 .border(0.6.dp, c.primary.copy(alpha = 0.30f), CircleShape)
                                 .padding(horizontal = 12.dp),
@@ -1322,8 +1291,8 @@ private fun HomeReadyCard(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .boxviPressClickable(pressedScale = 0.92f) { onCopyLink() }
                             .clip(CircleShape)
+                            .boxviPressClickable(pressedScale = 0.92f) { onCopyLink() }
                             .background(c.surfaceHigh)
                             .border(0.6.dp, c.border, CircleShape),
                         contentAlignment = Alignment.Center
@@ -1333,8 +1302,8 @@ private fun HomeReadyCard(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .boxviPressClickable(pressedScale = 0.92f) { onDownload() }
                             .clip(CircleShape)
+                            .boxviPressClickable(pressedScale = 0.92f) { onDownload() }
                             .background(c.surfaceHigh)
                             .border(0.6.dp, c.border, CircleShape),
                         contentAlignment = Alignment.Center
@@ -1373,6 +1342,8 @@ private fun SmartAddSheet(
     var parsedItems by remember { mutableStateOf<List<ParsedInputItem>>(emptyList()) }
     var cachedHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var checkingCache by remember { mutableStateOf(false) }
+    var previewByHash by remember { mutableStateOf<Map<String, TorrentPreviewInfo>>(emptyMap()) }
+    var previewLoadingHash by remember { mutableStateOf<String?>(null) }
 
     var showOptions by remember { mutableStateOf(false) }
     var seedMode by remember { mutableIntStateOf(1) }
@@ -1412,6 +1383,7 @@ private fun SmartAddSheet(
         if (pickedFileBytes != null) return@LaunchedEffect
         val list = parseLinksInput(inputText)
         parsedItems = list
+        previewByHash = emptyMap()
         if (list.isNotEmpty()) {
             checkingCache = true
             val found = mutableSetOf<String>()
@@ -1477,19 +1449,105 @@ private fun SmartAddSheet(
                             if (checkingCache) Text("Checking cache…", color = c.accentCyan, fontSize = 12.sp)
                         }
                         parsedItems.take(4).forEach { p ->
-                            val ch = p.cacheHash
-                            val isCached = ch != null && cachedHashes.contains(ch.lowercase())
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(p.displayName, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val meta = buildString {
-                                        append(p.kind.name)
-                                        if (p.totalBytes > 0) append(" · ${formatBytes(p.totalBytes)}")
-                                        if (p.isPrivate) append(" · Private")
+                            val ch = p.cacheHash?.lowercase()
+                            val isCached = ch != null && cachedHashes.contains(ch)
+                            val preview = ch?.let { previewByHash[it] }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = preview?.name?.takeIf { it.isNotBlank() } ?: p.displayName,
+                                            color = c.text,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sizeBytes = preview?.totalBytes?.takeIf { it > 0 } ?: p.totalBytes
+                                        val meta = buildString {
+                                            append(p.kind.name)
+                                            if (sizeBytes > 0) append(" · ${formatBytes(sizeBytes)}")
+                                            if (preview != null && preview.fileCount > 0) append(" · ${preview.fileCount} files")
+                                            if (p.isPrivate) append(" · Private")
+                                        }
+                                        Text(meta, color = c.textMuted, fontSize = 12.sp)
                                     }
-                                    Text(meta, color = c.textMuted, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (p.kind == ItemKind.TORRENT && ch != null && preview == null) {
+                                            val loadingThis = previewLoadingHash == ch
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(c.surface)
+                                                    .border(0.6.dp, c.border, CircleShape)
+                                                    .boxviPressClickable(enabled = !loadingThis) {
+                                                        scope.launch {
+                                                            previewLoadingHash = ch
+                                                            val info = vm.previewTorrentInfo(ch)
+                                                            previewLoadingHash = null
+                                                            if (info != null) {
+                                                                previewByHash = previewByHash + (ch to info)
+                                                            } else {
+                                                                vm.showToast("Torrent metadata not cached yet")
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (loadingThis) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(11.dp),
+                                                        strokeWidth = 1.6.dp,
+                                                        color = c.primary
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Rounded.FolderOpen, null, tint = c.primary, modifier = Modifier.size(12.dp))
+                                                }
+                                                Text(
+                                                    text = if (loadingThis) "Loading" else "Preview",
+                                                    color = c.primary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        BoxviBadge(if (isCached) "Ready instantly" else "Download", if (isCached) c.accentGreen else c.accentAmber)
+                                    }
                                 }
-                                BoxviBadge(if (isCached) "Ready instantly" else "Download", if (isCached) c.accentGreen else c.accentAmber)
+                                if (preview != null && preview.files.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.surface)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        preview.files.take(6).forEach { pf ->
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(
+                                                    text = pf.name.substringAfterLast('/'),
+                                                    color = c.text,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                )
+                                                Text(formatBytes(pf.sizeBytes), color = c.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            }
+                                        }
+                                        if (preview.files.size > 6) {
+                                            Text(
+                                                text = "+${preview.files.size - 6} more files",
+                                                color = c.textMuted,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

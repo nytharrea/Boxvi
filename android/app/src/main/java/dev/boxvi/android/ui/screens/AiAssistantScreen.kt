@@ -43,12 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.boxvi.android.core.AssistantAttachment
-import dev.boxvi.android.core.AssistantConversationSummary
+import dev.boxvi.android.core.*
 import dev.boxvi.android.ui.components.*
 import dev.boxvi.android.ui.theme.LocalBoxviColors
 import dev.boxvi.android.util.copyToClipboard
-import dev.boxvi.android.util.formatBytes
 import dev.boxvi.android.util.openCustomTab
 import dev.boxvi.android.viewmodel.AiChatMessage
 import dev.boxvi.android.viewmodel.BoxviViewModel
@@ -1023,18 +1021,8 @@ private fun AiMessageItem(
 }
 
 // =============================================================================
-// CLEAN MARKDOWN + HORIZONTALLY SCROLLABLE TABLE RENDERER (ZERO SCRAMBLED PIPES)
+// RUST-PARSED MARKDOWN + HORIZONTALLY SCROLLABLE TABLE RENDERER
 // =============================================================================
-
-private sealed interface MdBlock {
-    data class Heading(val level: Int, val text: String) : MdBlock
-    data class Paragraph(val text: String) : MdBlock
-    data class BulletItem(val marker: String, val text: String) : MdBlock
-    data class Quote(val text: String) : MdBlock
-    data class CodeBlock(val lang: String, val code: String) : MdBlock
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
-    data object Divider : MdBlock
-}
 
 @Composable
 private fun BoxviMarkdownContent(
@@ -1042,22 +1030,101 @@ private fun BoxviMarkdownContent(
     onCopyCode: (String) -> Unit
 ) {
     val c = LocalBoxviColors.current
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val blocks = remember(markdown) { parseAiMarkdown(markdown) }
 
+    // Group consecutive TableRow blocks from Rust into clean scrollable tables
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        blocks.forEach { block ->
-            when (block) {
-                is MdBlock.Heading -> {
+        var idx = 0
+        while (idx < blocks.size) {
+            val block = blocks[idx]
+            if (block.kind == MarkdownBlockKind.TABLE_ROW) {
+                val rows = mutableListOf<List<String>>()
+                while (idx < blocks.size && blocks[idx].kind == MarkdownBlockKind.TABLE_ROW) {
+                    rows.add(blocks[idx].cells)
+                    idx++
+                }
+                val headers = rows.firstOrNull().orEmpty()
+                val bodyRows = if (rows.size > 1) rows.drop(1) else emptyList()
+                val colCount = rows.maxOfOrNull { it.size } ?: 0
+                if (colCount > 0) {
+                    val colWidths = remember(rows) {
+                        List(colCount) { ci ->
+                            val maxChars = rows.maxOfOrNull { r -> r.getOrNull(ci)?.length ?: 0 } ?: 0
+                            (maxChars * 7.6f + 26f).coerceIn(72f, 230f).dp
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = c.surfaceHigh,
+                        border = BorderStroke(0.8.dp, c.borderStrong),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier
+                                        .background(c.surfaceHighest)
+                                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                                ) {
+                                    for (ci in 0 until colCount) {
+                                        val cell = headers.getOrNull(ci).orEmpty()
+                                        val cellSpans = remember(cell) { parseAiMarkdown(cell).firstOrNull()?.spans.orEmpty() }
+                                        Text(
+                                            text = renderRustSpans(cellSpans, cell, c.primary, c.surface),
+                                            color = c.text,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier
+                                                .width(colWidths[ci])
+                                                .padding(horizontal = 8.dp)
+                                        )
+                                    }
+                                }
+                                bodyRows.forEachIndexed { rIdx, row ->
+                                    HorizontalDivider(thickness = 0.6.dp, color = c.border)
+                                    Row(
+                                        modifier = Modifier
+                                            .background(if (rIdx % 2 == 0) c.surface else c.surfaceHigh)
+                                            .padding(vertical = 8.dp, horizontal = 6.dp)
+                                    ) {
+                                        for (ci in 0 until colCount) {
+                                            val cell = row.getOrNull(ci).orEmpty()
+                                            val cellSpans = remember(cell) { parseAiMarkdown(cell).firstOrNull()?.spans.orEmpty() }
+                                            Text(
+                                                text = renderRustSpans(cellSpans, cell, c.primary, c.surfaceHighest),
+                                                color = c.text,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                modifier = Modifier
+                                                    .width(colWidths[ci])
+                                                    .padding(horizontal = 8.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+
+            when (block.kind) {
+                MarkdownBlockKind.HEADING -> {
                     val size = when (block.level) {
                         1 -> 16.sp
                         2 -> 15.sp
                         else -> 14.sp
                     }
                     Text(
-                        text = parseInlineMarkdown(block.text, c.primary, c.surfaceHighest),
+                        text = renderRustSpans(block.spans, block.rawText, c.primary, c.surfaceHighest),
                         color = c.text,
                         fontSize = size,
                         fontWeight = FontWeight.ExtraBold,
@@ -1066,30 +1133,30 @@ private fun BoxviMarkdownContent(
                     )
                 }
 
-                is MdBlock.Paragraph -> {
+                MarkdownBlockKind.PARAGRAPH -> {
                     Text(
-                        text = parseInlineMarkdown(block.text, c.primary, c.surfaceHighest),
+                        text = renderRustSpans(block.spans, block.rawText, c.primary, c.surfaceHighest),
                         color = c.text,
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp
                     )
                 }
 
-                is MdBlock.BulletItem -> {
+                MarkdownBlockKind.BULLET, MarkdownBlockKind.NUMBERED -> {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
-                            text = block.marker,
+                            text = block.prefix.ifBlank { "•" },
                             color = c.primary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 20.sp
                         )
                         Text(
-                            text = parseInlineMarkdown(block.text, c.primary, c.surfaceHighest),
+                            text = renderRustSpans(block.spans, block.rawText, c.primary, c.surfaceHighest),
                             color = c.text,
                             fontSize = 13.5.sp,
                             lineHeight = 20.sp,
@@ -1098,7 +1165,7 @@ private fun BoxviMarkdownContent(
                     }
                 }
 
-                is MdBlock.Quote -> {
+                MarkdownBlockKind.QUOTE -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1115,7 +1182,7 @@ private fun BoxviMarkdownContent(
                                 .background(c.primary)
                         )
                         Text(
-                            text = parseInlineMarkdown(block.text, c.primary, c.surfaceHighest),
+                            text = renderRustSpans(block.spans, block.rawText, c.primary, c.surfaceHighest),
                             color = c.textMuted,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -1124,7 +1191,7 @@ private fun BoxviMarkdownContent(
                     }
                 }
 
-                is MdBlock.CodeBlock -> {
+                MarkdownBlockKind.CODE_BLOCK -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1141,22 +1208,13 @@ private fun BoxviMarkdownContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = block.lang.ifBlank { "code" },
+                                text = block.language.ifBlank { "code" },
                                 color = c.textMuted,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Text(
-                                text = "Copy",
-                                color = c.primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .boxviPressClickable { onCopyCode(block.code) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
+                            BoxviCopyPill(label = "Copy") { onCopyCode(block.rawText) }
                         }
                         Box(
                             modifier = Modifier
@@ -1165,7 +1223,7 @@ private fun BoxviMarkdownContent(
                                 .padding(12.dp)
                         ) {
                             Text(
-                                text = block.code,
+                                text = block.rawText,
                                 color = c.text,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -1175,234 +1233,37 @@ private fun BoxviMarkdownContent(
                     }
                 }
 
-                is MdBlock.Table -> {
-                    // Clean horizontally scrollable Markdown table card — fixes scrambled "| ID | Type |" output!
-                    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0)
-                    val colWidths = remember(block) {
-                        List(colCount) { ci ->
-                            val maxChars = maxOf(
-                                block.headers.getOrNull(ci)?.length ?: 0,
-                                block.rows.maxOfOrNull { r -> r.getOrNull(ci)?.length ?: 0 } ?: 0
-                            )
-                            (maxChars * 7.6f + 26f).coerceIn(72f, 230f).dp
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = c.surfaceHigh,
-                        border = BorderStroke(0.8.dp, c.borderStrong),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            Column {
-                                // Header row
-                                Row(
-                                    modifier = Modifier
-                                        .background(c.surfaceHighest)
-                                        .padding(vertical = 8.dp, horizontal = 6.dp)
-                                ) {
-                                    for (ci in 0 until colCount) {
-                                        Text(
-                                            text = parseInlineMarkdown(
-                                                block.headers.getOrNull(ci).orEmpty(),
-                                                c.primary,
-                                                c.surface
-                                            ),
-                                            color = c.text,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier
-                                                .width(colWidths[ci])
-                                                .padding(horizontal = 8.dp)
-                                        )
-                                    }
-                                }
-                                // Body rows
-                                block.rows.forEachIndexed { rIdx, row ->
-                                    HorizontalDivider(thickness = 0.6.dp, color = c.border)
-                                    Row(
-                                        modifier = Modifier
-                                            .background(if (rIdx % 2 == 0) c.surface else c.surfaceHigh)
-                                            .padding(vertical = 8.dp, horizontal = 6.dp)
-                                    ) {
-                                        for (ci in 0 until colCount) {
-                                            Text(
-                                                text = parseInlineMarkdown(
-                                                    row.getOrNull(ci).orEmpty(),
-                                                    c.primary,
-                                                    c.surfaceHighest
-                                                ),
-                                                color = c.text,
-                                                fontSize = 12.sp,
-                                                lineHeight = 17.sp,
-                                                modifier = Modifier
-                                                    .width(colWidths[ci])
-                                                    .padding(horizontal = 8.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                MdBlock.Divider -> BoxviHairline(modifier = Modifier.padding(vertical = 2.dp))
+                MarkdownBlockKind.DIVIDER -> BoxviHairline(modifier = Modifier.padding(vertical = 2.dp))
+                MarkdownBlockKind.TABLE_ROW -> {}
             }
+            idx++
         }
     }
 }
 
-private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
-    val lines = raw.replace("\r\n", "\n").lines()
-    val out = mutableListOf<MdBlock>()
-    var i = 0
-    val paraBuf = StringBuilder()
-
-    fun flushPara() {
-        val text = paraBuf.toString().trim()
-        if (text.isNotEmpty()) out.add(MdBlock.Paragraph(text))
-        paraBuf.clear()
-    }
-
-    fun splitTableRow(line: String): List<String> =
-        line.trim()
-            .removePrefix("|")
-            .removeSuffix("|")
-            .split("|")
-            .map { it.trim() }
-
-    fun isTableSeparator(line: String): Boolean {
-        val t = line.trim()
-        if (!t.contains("|") && !t.contains("-")) return false
-        val cells = splitTableRow(t)
-        return cells.isNotEmpty() && cells.all { cell ->
-            val stripped = cell.replace(":", "").replace("-", "").trim()
-            cell.contains("-") && stripped.isEmpty()
-        }
-    }
-
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trim()
-
-        // Blank line
-        if (trimmed.isEmpty()) {
-            flushPara()
-            i++
-            continue
-        }
-
-        // Fenced code block
-        if (trimmed.startsWith("```")) {
-            flushPara()
-            val lang = trimmed.removePrefix("```").trim()
-            val codeBuf = StringBuilder()
-            i++
-            while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                if (codeBuf.isNotEmpty()) codeBuf.append('\n')
-                codeBuf.append(lines[i])
-                i++
-            }
-            if (i < lines.size) i++ // skip closing fence
-            out.add(MdBlock.CodeBlock(lang, codeBuf.toString()))
-            continue
-        }
-
-        // Markdown Table: header line with pipes followed by separator line `|---|---|`
-        if (trimmed.contains("|") && i + 1 < lines.size && isTableSeparator(lines[i + 1])) {
-            flushPara()
-            val headers = splitTableRow(trimmed)
-            i += 2
-            val rows = mutableListOf<List<String>>()
-            while (i < lines.size && lines[i].trim().contains("|") && lines[i].trim().isNotEmpty()) {
-                rows.add(splitTableRow(lines[i]))
-                i++
-            }
-            out.add(MdBlock.Table(headers, rows))
-            continue
-        }
-
-        // Horizontal rule
-        if (trimmed == "---" || trimmed == "***" || trimmed == "___") {
-            flushPara()
-            out.add(MdBlock.Divider)
-            i++
-            continue
-        }
-
-        // Headings
-        val headingMatch = Regex("^(#{1,4})\\s+(.+)$").find(trimmed)
-        if (headingMatch != null) {
-            flushPara()
-            out.add(MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim()))
-            i++
-            continue
-        }
-
-        // Blockquote
-        if (trimmed.startsWith("> ")) {
-            flushPara()
-            out.add(MdBlock.Quote(trimmed.removePrefix("> ").trim()))
-            i++
-            continue
-        }
-
-        // Unordered list
-        val ulMatch = Regex("^[-*•]\\s+(.+)$").find(trimmed)
-        if (ulMatch != null) {
-            flushPara()
-            out.add(MdBlock.BulletItem("•", ulMatch.groupValues[1].trim()))
-            i++
-            continue
-        }
-
-        // Ordered list
-        val olMatch = Regex("^(\\d+\\.)\\s+(.+)$").find(trimmed)
-        if (olMatch != null) {
-            flushPara()
-            out.add(MdBlock.BulletItem(olMatch.groupValues[1], olMatch.groupValues[2].trim()))
-            i++
-            continue
-        }
-
-        // Normal paragraph text
-        if (paraBuf.isNotEmpty()) paraBuf.append('\n')
-        paraBuf.append(trimmed)
-        i++
-    }
-
-    flushPara()
-    return out
-}
-
-private fun parseInlineMarkdown(
-    text: String,
+private fun renderRustSpans(
+    spans: List<MarkdownSpan>,
+    fallback: String,
     accentColor: Color,
     codeBg: Color
 ): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    val n = text.length
-    while (i < n) {
-        // Bold **text**
-        if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
-            val end = text.indexOf("**", i + 2)
-            if (end > i + 2) {
+    if (spans.isEmpty()) {
+        append(fallback)
+        return@buildAnnotatedString
+    }
+    spans.forEach { sp ->
+        when (sp.kind) {
+            MarkdownSpanKind.BOLD -> {
                 pushStyle(SpanStyle(fontWeight = FontWeight.ExtraBold))
-                append(text.substring(i + 2, end))
+                append(sp.text)
                 pop()
-                i = end + 2
-                continue
             }
-        }
-        // Inline code `text`
-        if (text[i] == '`') {
-            val end = text.indexOf('`', i + 1)
-            if (end > i + 1) {
+            MarkdownSpanKind.ITALIC -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(sp.text)
+                pop()
+            }
+            MarkdownSpanKind.CODE -> {
                 pushStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
@@ -1411,39 +1272,16 @@ private fun parseInlineMarkdown(
                         fontSize = 12.sp
                     )
                 )
-                append(" ${text.substring(i + 1, end)} ")
+                append(" ${sp.text} ")
                 pop()
-                i = end + 1
-                continue
             }
-        }
-        // Italic *text*
-        if (text[i] == '*' && (i + 1 < n && text[i + 1] != ' ')) {
-            val end = text.indexOf('*', i + 1)
-            if (end > i + 1) {
-                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                append(text.substring(i + 1, end))
+            MarkdownSpanKind.LINK -> {
+                pushStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.SemiBold))
+                append(sp.text)
                 pop()
-                i = end + 1
-                continue
             }
+            MarkdownSpanKind.PLAIN -> append(sp.text)
         }
-        // Markdown link [label](url) -> render clean accented label
-        if (text[i] == '[') {
-            val closeBracket = text.indexOf(']', i + 1)
-            if (closeBracket > i + 1 && closeBracket + 1 < n && text[closeBracket + 1] == '(') {
-                val closeParen = text.indexOf(')', closeBracket + 2)
-                if (closeParen > closeBracket + 2) {
-                    pushStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.SemiBold))
-                    append(text.substring(i + 1, closeBracket))
-                    pop()
-                    i = closeParen + 1
-                    continue
-                }
-            }
-        }
-        append(text[i])
-        i++
     }
 }
 
@@ -1452,19 +1290,4 @@ private fun prettifyToolName(raw: String): String =
         .trim()
         .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
 
-private fun formatResetTimeLabel(iso: String?): String? {
-    if (iso.isNullOrBlank()) return null
-    return runCatching {
-        val instant = Instant.parse(iso)
-        val mins = java.time.Duration.between(Instant.now(), instant).toMinutes()
-        when {
-            mins <= 0 -> "Resets soon"
-            mins < 60 -> "Resets in ${mins}m"
-            else -> {
-                val h = mins / 60
-                val m = mins % 60
-                if (m > 0) "Resets in ${h}h ${m}m" else "Resets in ${h}h"
-            }
-        }
-    }.getOrNull()
-}
+private fun formatResetTimeLabel(iso: String?): String? = formatAiResetSubtitle(iso)

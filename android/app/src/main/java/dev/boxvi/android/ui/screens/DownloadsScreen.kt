@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,7 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.boxvi.android.core.DeviceDownloadTask
+import dev.boxvi.android.core.*
 import dev.boxvi.android.ui.components.*
 import dev.boxvi.android.ui.theme.LocalBoxviColors
 import dev.boxvi.android.util.*
@@ -35,7 +37,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun DownloadsScreen(
     ui: BoxviUiState,
-    vm: BoxviViewModel
+    vm: BoxviViewModel,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val c = LocalBoxviColors.current
     val isMono = c.id == "mono-dark" || c.id == "mono-light"
@@ -52,16 +55,17 @@ fun DownloadsScreen(
 
     val activeDev = remember(ui.deviceDownloads) { ui.deviceDownloads.filter { it.status != "completed" } }
     val completedDev = remember(ui.deviceDownloads) { ui.deviceDownloads.filter { it.status == "completed" } }
-    val anyActive = remember(activeDev) { activeDev.any { it.status == "downloading" } }
-    val activeCount = remember(activeDev) { activeDev.count { it.status == "downloading" } }
-    val totalDevSpeed = remember(activeDev) { activeDev.filter { it.status == "downloading" }.sumOf { it.speedBytesSec } }
-    val totalRemBytes = remember(activeDev) { activeDev.sumOf { (it.totalBytes - it.downloadedBytes).coerceAtLeast(0L) } }
-    val totalDoneBytes = remember(ui.deviceDownloads) { ui.deviceDownloads.sumOf { it.downloadedBytes } }
-    val peakDevSpeed = remember(telemetry.devDownHist, totalDevSpeed) {
-        maxOf(telemetry.devDownHist.maxOrNull()?.toDouble() ?: 0.0, totalDevSpeed / 1_000_000.0)
+    val summary = remember(ui.deviceDownloads, telemetry.devDownHist, ui.freeStorageBytes) {
+        summarizeDownloads(ui.deviceDownloads, telemetry.devDownHist, ui.freeStorageBytes)
     }
-    val etaSec = if (totalDevSpeed > 0L) totalRemBytes / totalDevSpeed else 0L
-    val lowSpaceWarning = totalRemBytes > 0L && ui.freeStorageBytes > 0L && totalRemBytes > ui.freeStorageBytes
+    val anyActive = summary.anyActive
+    val activeCount = summary.activeCount
+    val totalDevSpeed = summary.totalSpeedBps
+    val totalRemBytes = summary.totalRemainingBytes
+    val totalDoneBytes = summary.totalDownloadedBytes
+    val peakDevSpeed = summary.peakSpeedMbps
+    val etaSec = summary.etaSeconds
+    val lowSpaceWarning = summary.lowSpaceWarning
 
     val filteredCloud = remember(ui.cloudJobs, cloudFilterIdx) {
         when (cloudFilterIdx) {
@@ -138,6 +142,7 @@ fun DownloadsScreen(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 112.dp, start = 16.dp, end = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -320,10 +325,10 @@ fun DownloadsScreen(
                                 )
                             }
 
-                            // 3-Segment M3E Connected Button Group (exact demo lines 2700-2710!)
+                            // 3-Segment M3E Connected Button Group
                             val speedLabel = if (ui.prefs.speedLimitMbps <= 0) "Unlimited" else "${ui.prefs.speedLimitMbps} MB/s"
-                            val cdnLabel = ui.lastSpeedtestMbps?.let { "${formatDecimal(it, 0)} MB/s" }
-                                ?: ui.prefs.preferredCdn
+                            val cdnLabel = ui.lastCdnBenchmark?.let { "${formatDecimal(it.speedMbps, 0)} MB/s" }
+                                ?: cdnShortLabel(ui.torboxSettings.cdnSelection)
                             val netLabel = if (ui.prefs.wifiOnly) "Wi-Fi" else "Any Net"
                             ConnectedButtonBar(
                                 items = listOf(
@@ -337,7 +342,7 @@ fun DownloadsScreen(
                                         label = cdnLabel,
                                         icon = Icons.Rounded.Dns,
                                         iconTint = if (isMono) c.text else c.accentGreen,
-                                        onClick = { vm.runSpeedTest() }
+                                        onClick = { vm.openSubRoute(SubRoute.SettingsPage("cdn")) }
                                     ),
                                     ConnectedActionItem(
                                         label = netLabel,
@@ -348,11 +353,12 @@ fun DownloadsScreen(
                                 )
                             )
 
-                            // Bottom hairline stats: Remaining (#C084FC) + Downloaded (#34D399) + circular cyan chevron -> DeviceStatsSheet!
+                            // Bottom hairline stats
                             BoxviHairline()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
                                     .boxviPressClickable(pressedScale = 0.985f) { showDeviceStatsSheet = true },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically

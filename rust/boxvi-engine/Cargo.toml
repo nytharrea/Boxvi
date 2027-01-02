@@ -1,0 +1,17 @@
+[package]
+name = "boxvi-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["update-check"]
+update-check = ["boxvi-net/update-check"]
+
+[dependencies]
+boxvi-domain.workspace = true
+boxvi-storage.workspace = true
+boxvi-net.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

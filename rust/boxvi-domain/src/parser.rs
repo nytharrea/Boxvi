@@ -635,3 +635,23 @@ pub fn validate_addon_url(raw_url: &str, active_api_key: Option<&str>) -> AddonV
         addon_name: Some(host.to_string()),
     }
 }
+
+pub fn strip_addon_url_secrets(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let no_query = trimmed
+        .split('?')
+        .next()
+        .unwrap_or(trimmed)
+        .split('#')
+        .next()
+        .unwrap_or(trimmed);
+    let Some(scheme_end) = no_query.find("://") else {
+        return trimmed.to_string();
+    };
+    let host_start = scheme_end + 3;
+    let origin = match no_query[host_start..].find('/') {
+        Some(rel) => &no_query[..host_start + rel],
+        None => no_query,
+    };
+    format!("{origin}/manifest.json")
+}
